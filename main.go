@@ -503,8 +503,6 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 
 	// "Delete last request" / "delete latest request" — queries Seerr directly, no LLM needed.
 	if isDeleteLastRequest(promptLower) {
-		log.Println("Delete last request: querying Seerr for most recent request")
-
 		title, mediaType, seerrMediaID, mediaStatus, err := fetchLatestSeerrRequest()
 		if err != nil {
 			log.Printf("ERROR fetchLatestSeerrRequest: %v", err)
@@ -552,7 +550,6 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 // Status 1/2: no files yet, skips straight to Seerr cleanup.
 func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSearchResult) {
 	seerrMediaID := matched.MediaInfo.ID
-	log.Printf("Seerr internal media ID: %d", seerrMediaID)
 
 	// Status 3=Available, 4=Partial → has files. Status 1/2/5 → no files to remove.
 	hasFiles := matched.MediaInfo.Status == 3 || matched.MediaInfo.Status == 4
@@ -561,16 +558,10 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 	var fileRemoveErr error
 
 	if hasFiles {
-		// Step 1 – remove files from Sonarr/Radarr.
-		// A 404 means files are already gone — still proceed to clean up Seerr.
 		filesRemoved, fileRemoveErr = removeFromArr(seerrMediaID, intent.MediaType)
 		if fileRemoveErr != nil {
 			log.Printf("ERROR removeFromArr: %v — will still attempt Seerr cleanup", fileRemoveErr)
-		} else if filesRemoved {
-			log.Printf("Media ID=%d removed from %s successfully", seerrMediaID, arrName(intent.MediaType))
 		}
-	} else {
-		log.Printf("Status=%d — no files to remove from %s, skipping file deletion", matched.MediaInfo.Status, arrName(intent.MediaType))
 	}
 
 	// Always clean up Seerr entry. Falls back to per-request deletion if full clear fails.
@@ -605,6 +596,7 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 		message = fmt.Sprintf("%s — Seerr entry cleared, but file removal from %s failed.", intent.Title, arrName(intent.MediaType))
 	}
 
+	log.Println(message)
 	respondWithJSON(w, http.StatusOK, DeleteResponse{
 		Message:   message,
 		Title:     intent.Title,
@@ -619,8 +611,6 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&filter=all", cfg.SeerrURL)
 	req, _ := http.NewRequest(http.MethodGet, reqURL, nil)
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
-
-	log.Println("Fetching latest request from Seerr")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -711,7 +701,7 @@ func removeFromArr(mediaID int, mediaType string) (bool, error) {
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
 	req.Header.Set("Content-Type", "application/json")
 
-	log.Printf("Removing media ID=%d from %s via %s", mediaID, arrName(mediaType), deleteURL)
+	log.Printf("Removing from %s: media ID=%d", arrName(mediaType), mediaID)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -719,10 +709,8 @@ func removeFromArr(mediaID int, mediaType string) (bool, error) {
 	}
 	defer resp.Body.Close()
 
-	log.Printf("Seerr delete response status: %d", resp.StatusCode)
-
 	if resp.StatusCode == http.StatusNotFound {
-		log.Printf("Files not found in %s (already removed?) — will still clean up Seerr entry", arrName(mediaType))
+		log.Printf("Files already gone from %s", arrName(mediaType))
 		return false, nil
 	}
 	if resp.StatusCode >= 400 {
@@ -738,15 +726,11 @@ func clearSeerrMedia(seerrMediaID int) error {
 	req, _ := http.NewRequest(http.MethodDelete, deleteURL, nil)
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
 
-	log.Printf("Clearing Seerr media entry ID=%d", seerrMediaID)
-
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-
-	log.Printf("Seerr clear response status: %d", resp.StatusCode)
 
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("Seerr clear returned status %d", resp.StatusCode)
