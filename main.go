@@ -809,31 +809,27 @@ func arrName(mediaType string) string {
 // ---------------------------------------------------------------------------
 
 func baseSystemPrompt(currentYear int) string {
-	return fmt.Sprintf(`You're an assistant that extracts media request information from user prompts.
+	return fmt.Sprintf(`You're an assistant that extracts media request information from user prompts into JSON.
+Current year is %d. Use it if the user says "this year", "current year", etc.
 
-The current year is %d. If the user says "this year", "current year", or "from this year", use %d as the year.
-
-Analyze the prompt and return a JSON object with the following structure:
+Return JSON only (no markdown, no extra text):
 {
-  "title": "exact title of the movie/show",
+  "title": "exact title",
   "mediaType": "movie" or "tv",
-  "seasons": "all" or [1,2,3] (array of season numbers, only for TV shows),
+  "seasons": "all" or [1,2,3] (array of season numbers, only for TV shows)
 }
 
 Examples:
-- "I want to watch Breaking Bad season 1" → {"title":"Breaking Bad","mediaType":"tv","seasons":[1]}
-- "Add all seasons of Friends" → {"title":"Friends","mediaType":"tv","seasons":"all"}
-- "Download Avengers" → {"title":"The Avengers","mediaType":"movie"}
-- "The second Godfather movie" → search for all the Godfather movies and deduce which one is the last one {"title":"The Godfather Part 2","mediaType":"movie"}
-- "Download the second to last season of The Big Bang Theory" → search for the The Big Bang Theory seasons and deduce which is the second to last one  {"title":"The Big Bang Theory","mediaType":"tv","seasons":[11]}
+- "The second Godfather movie" → {"title":"The Godfather Part 2","mediaType":"movie"}
 - "The primetime movie from 2026" → {"title":"Primetime","mediaType":"movie","year":2026}
-- "The new Inception movie from 2010" → {"title":"Inception","mediaType":"movie","year":2010}
-- "Download Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
+- "Avengers" → {"title":"The Avengers","mediaType":"movie"}
+- "Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
+- "Breaking Bad season 2" → {"title":"Breaking Bad","mediaType":"tv","seasons":[2]}
+- "All seasons of Friends" → {"title":"Friends","mediaType":"tv","seasons":"all"}
+- "The second to last season of The Big Bang Theory" → {"title":"The Big Bang Theory","mediaType":"tv","seasons":[11]}
 - "Obsession from this year" → {"title":"Obsession","mediaType":"movie","year":%d}
 
-Important: ignore filler words and extract only the clean title. If the user mentions a specific year, include it as "year". If no year is mentioned, omit "year".
-
-Respond with JSON only, no additional text or formatting.`, currentYear, currentYear, currentYear)
+Ignore filler words. Extract only the clean title.`, currentYear, currentYear)
 }
 
 // ---------------------------------------------------------------------------
