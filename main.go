@@ -820,15 +820,7 @@ func arrName(mediaType string) string {
 // ---------------------------------------------------------------------------
 
 func baseSystemPrompt(currentYear int) string {
-	return fmt.Sprintf(`You're an assistant that extracts media request information from user prompts into JSON.
-Current year is %d. Use it if the user says "this year", "current year", etc.
-
-Return JSON only (no markdown, no extra text):
-{
-  "title": "exact title",
-  "mediaType": "movie" or "tv",
-  "seasons": "all" or [1,2,3] (array of season numbers, only for TV shows)
-}
+	return fmt.Sprintf(`Extract media info from the prompt into JSON. Current year: %d. Return JSON only.
 
 Examples:
 - "The second and third season of Lost" → {"title":"Lost","mediaType":"tv","seasons":[2,3]}
@@ -840,7 +832,7 @@ Examples:
 - "Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
 - "Obsession from this year" → {"title":"Obsession","mediaType":"movie","year":%d}
 
-Ignore filler words. Extract only the clean title.`, currentYear, currentYear)
+JSON only. Clean title. No filler words.`, currentYear, currentYear)
 }
 
 // ---------------------------------------------------------------------------
