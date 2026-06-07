@@ -47,7 +47,7 @@ All matching and decision logic is handled by the application using real Seerr d
 - **Siri-first experience** — fully integrates with iOS Shortcuts for seamless voice control  
 - **Delete last request** — instantly remove the last request with "delete last request"  
 
-- **Understands intent, not just keywords** — handles seasons, ordering (latest, first, second-to-last), year disambiguation, and "this/current year" references
+- **Understands intent, not just keywords** — handles seasons, ordering (latest, first, second-to-last), next season, year disambiguation, and "this/current year" references
 - **Accurate matching using real data** — all results are resolved against Seerr, not guessed  
 
 - **No duplicates, no noise** — skips already requested or available media automatically  
@@ -142,22 +142,22 @@ services:
 ### Requests
 
 - The Dark Knight  
+- The Batman from 2022  
+- Obsession from this year  
 - The last Fast and Furious movie  
 - The second Godfather movie  
-- Obsession from this year  
 - Breaking Bad season 3  
 - The second and third season of Lost  
-- Add all seasons of The Wire  
+- All seasons of Friends  
 - The last season of Rick and Morty  
-- The second to last season of The Big Bang Theory  
+- The next season of The Wire *(requests the season after the highest available)*
 - The current season of Clarkson's Farm  
 
 ### Deletions
 
-- Delete Breaking Bad  
-- Remove The Dark Knight  
-- Delete Obsession from 2026  
-- Delete last request  
+- Breaking Bad  
+- The Dark Knight  
+- The last request  
 
 > Deletion is irreversible and removes all associated files from Sonarr/Radarr.
 

@@ -391,12 +391,23 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 		totalSeasons, err := fetchTVSeasonCount(matched.ID)
 		if err == nil && totalSeasons > 0 {
-			if strings.Contains(promptLower, "second to last") && totalSeasons > 1 {
-				intent.Seasons = []int{totalSeasons - 1}
-				log.Printf("Override: second-to-last season → %d", totalSeasons-1)
-			} else {
-				intent.Seasons = []int{totalSeasons}
-				log.Printf("Override: last season → %d", totalSeasons)
+			intent.Seasons = []int{totalSeasons}
+			log.Printf("Override: last season → %d", totalSeasons)
+		}
+	}
+
+	// Override LLM for "next season" — find highest available/requested season and request +1.
+	if intent.MediaType == "tv" && strings.Contains(promptLower, " next ") {
+		if matched.MediaInfo != nil && len(matched.MediaInfo.Seasons) > 0 {
+			highest := 0
+			for _, s := range matched.MediaInfo.Seasons {
+				if s.Status != 1 && s.SeasonNumber > highest {
+					highest = s.SeasonNumber
+				}
+			}
+			if highest > 0 {
+				intent.Seasons = []int{highest + 1}
+				log.Printf("Override: next season → %d", highest+1)
 			}
 		}
 	}
@@ -820,13 +831,13 @@ Return JSON only (no markdown, no extra text):
 }
 
 Examples:
-- "The second Godfather movie" → {"title":"The Godfather Part 2","mediaType":"movie"}
-- "The primetime movie from 2026" → {"title":"Primetime","mediaType":"movie","year":2026}
-- "Avengers" → {"title":"The Avengers","mediaType":"movie"}
-- "Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
+- "The second and third season of Lost" → {"title":"Lost","mediaType":"tv","seasons":[2,3]}
 - "Breaking Bad season 2" → {"title":"Breaking Bad","mediaType":"tv","seasons":[2]}
 - "All seasons of Friends" → {"title":"Friends","mediaType":"tv","seasons":"all"}
-- "The second to last season of The Big Bang Theory" → {"title":"The Big Bang Theory","mediaType":"tv","seasons":[11]}
+- "The second Godfather movie" → {"title":"The Godfather Part 2","mediaType":"movie"}
+- "The batman movie from 2022" → {"title":"The Batman","mediaType":"movie","year":2022}
+- "Avengers" → {"title":"The Avengers","mediaType":"movie"}
+- "Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
 - "Obsession from this year" → {"title":"Obsession","mediaType":"movie","year":%d}
 
 Ignore filler words. Extract only the clean title.`, currentYear, currentYear)
