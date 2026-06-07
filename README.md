@@ -47,7 +47,7 @@ All matching and decision logic is handled by the application using real Seerr d
 - **Siri-first experience** — fully integrates with iOS Shortcuts for seamless voice control  
 - **Delete last request** — instantly remove the last request with "delete last request"  
 
-- **Understands intent, not just keywords** — handles seasons, ordering (latest, first, second-to-last), year disambiguation, and "this year" / "current year" references
+- **Understands intent, not just keywords** — handles seasons, ordering (latest, first, second-to-last), year disambiguation, and "this/current year" references
 - **Accurate matching using real data** — all results are resolved against Seerr, not guessed  
 
 - **No duplicates, no noise** — skips already requested or available media automatically  
