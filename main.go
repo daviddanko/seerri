@@ -579,8 +579,6 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 				}
 			}
 		}
-	} else {
-		log.Printf("Seerr media entry %d cleared successfully", seerrMediaID)
 	}
 
 	// Build an accurate response message reflecting what actually happened.
