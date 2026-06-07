@@ -407,6 +407,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		if status != 1 && status != 4 {
 			alreadyMsg := fmt.Sprintf("%s is already processing, available, or has been requested.", intent.Title)
 			log.Println(alreadyMsg)
+			log.Println("────────────────────────────────────────")
 			respondWithJSON(w, http.StatusOK, RequestResponse{
 				Message:   alreadyMsg,
 				Title:     intent.Title,
@@ -433,6 +434,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 				if len(missing) == 0 {
 					allAvailMsg := fmt.Sprintf("All requested seasons of %s are already available or processing.", intent.Title)
 					log.Println(allAvailMsg)
+					log.Println("────────────────────────────────────────")
 					respondWithJSON(w, http.StatusOK, RequestResponse{
 						Message:   allAvailMsg,
 						Title:     intent.Title,
@@ -462,6 +464,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.Println(successMsg)
+	log.Println("────────────────────────────────────────")
 	respondWithJSON(w, http.StatusOK, RequestResponse{
 		Message:   successMsg,
 		Title:     intent.Title,
@@ -595,6 +598,7 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 	}
 
 	log.Println(message)
+	log.Println("────────────────────────────────────────")
 	respondWithJSON(w, http.StatusOK, DeleteResponse{
 		Message:   message,
 		Title:     intent.Title,
