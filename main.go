@@ -215,7 +215,7 @@ func main() {
 |  |___/\___\___|_| |_| |_|  |
 |____________________________|
  
-  Version:  1.0.0
+  Version:  1.0.1
   Port:     %s
   Model:    %s
   Seerr:    %s
@@ -421,7 +421,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Check existing status.
 	if matched.MediaInfo != nil {
 		status := matched.MediaInfo.Status
-		if status != 1 && status != 4 {
+		if status != 1 && status != 2 && status != 4 {
 			alreadyMsg := fmt.Sprintf("%s is already processing, available, or has been requested.", intent.Title)
 			log.Println(alreadyMsg)
 			log.Println("────────────────────────────────────────")
@@ -570,7 +570,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSearchResult) {
 	seerrMediaID := matched.MediaInfo.ID
 
-	// Skip file removal if media has no files yet.
+	// Seerr statuses: 1=Unknown, 2=Pending, 3=Processing, 4=Partial, 5=Available, 6=Deleted, 7=Blacklisted
 	hasFiles := matched.MediaInfo.Status == 3 || matched.MediaInfo.Status == 4
 
 	var fileRemoveErr error
@@ -874,7 +874,17 @@ func extractMediaIntent(prompt string) (MediaIntent, error) {
 	}
 
 	raw := fmt.Sprint(resp.Candidates[0].Content.Parts[0])
-	log.Printf("Gemini raw output: %s", raw)
+
+	// Clean markdown fencing from log output
+	cleanRaw := raw
+	cleanRaw = strings.TrimPrefix(cleanRaw, "```json\n")
+	cleanRaw = strings.TrimPrefix(cleanRaw, "```json")
+	cleanRaw = strings.TrimPrefix(cleanRaw, "```\n")
+	cleanRaw = strings.TrimPrefix(cleanRaw, "```")
+	cleanRaw = strings.TrimSuffix(cleanRaw, "\n```")
+	cleanRaw = strings.TrimSuffix(cleanRaw, "```")
+	cleanRaw = strings.TrimSpace(cleanRaw)
+	log.Printf("Gemini raw output: %s", cleanRaw)
 
 	start := strings.Index(raw, "{")
 	end := strings.LastIndex(raw, "}")
