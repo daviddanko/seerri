@@ -215,7 +215,7 @@ func main() {
 |  |___/\___\___|_| |_| |_|  |
 |____________________________|
  
-  Version:  1.0.1
+  Version:  1.0.2
   Port:     %s
   Model:    %s
   Seerr:    %s
@@ -404,24 +404,31 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	// Override LLM for "next season" — find highest available/requested season and request +1.
 	if intent.MediaType == "tv" && strings.Contains(promptLower, " next ") {
+		highest := 0
 		if matched.MediaInfo != nil && len(matched.MediaInfo.Seasons) > 0 {
-			highest := 0
 			for _, s := range matched.MediaInfo.Seasons {
 				if s.Status != 1 && s.SeasonNumber > highest {
 					highest = s.SeasonNumber
 				}
 			}
-			if highest > 0 {
-				intent.Seasons = []int{highest + 1}
-				log.Printf("Override: next season → %d", highest+1)
+		}
+		// Fallback: use total season count if no season info available
+		if highest == 0 {
+			total, err := fetchTVSeasonCount(matched.ID)
+			if err == nil && total > 0 {
+				highest = total
 			}
+		}
+		if highest > 0 {
+			intent.Seasons = []int{highest + 1}
+			log.Printf("Override: next season → %d", highest+1)
 		}
 	}
 
 	// Check existing status.
 	if matched.MediaInfo != nil {
 		status := matched.MediaInfo.Status
-		if status != 1 && status != 2 && status != 4 {
+		if status == 2 || status == 3 || status == 5 {
 			alreadyMsg := fmt.Sprintf("%s is already processing, available, or has been requested.", intent.Title)
 			log.Println(alreadyMsg)
 			log.Println("────────────────────────────────────────")
@@ -570,8 +577,8 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSearchResult) {
 	seerrMediaID := matched.MediaInfo.ID
 
-	// Seerr statuses: 1=Unknown, 2=Pending, 3=Processing, 4=Partial, 5=Available, 6=Deleted, 7=Blacklisted
-	hasFiles := matched.MediaInfo.Status == 3 || matched.MediaInfo.Status == 4
+	// Seerr statuses: 2=Pending, 3=Processing, 4=Partially Available, 5=Available
+	hasFiles := matched.MediaInfo.Status == 4 || matched.MediaInfo.Status == 5
 
 	var fileRemoveErr error
 
