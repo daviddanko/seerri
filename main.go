@@ -212,9 +212,9 @@ func main() {
 |   ___                  _   |
 |  / __| ___ ___ _ _ _ _(_)  |
 |  \__ \/ -_) -_) '_| '_| |  |
-|  |___/\___\___|_| |_| |_|  |                       
+|  |___/\___\___|_| |_| |_|  |
 |____________________________|
-
+ 
   Version:  1.0.0
   Port:     %s
   Model:    %s
@@ -266,8 +266,11 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 		errMsg := "Failed to extract media intent."
 		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "quota") {
 			errMsg = "Gemini rate limit exceeded."
+		} else if strings.Contains(err.Error(), "deadline exceeded") {
+			errMsg = "Gemini took too long to respond. Please try again."
 		}
 
+		log.Println("────────────────────────────────────────")
 		respondWithError(w, errMsg, http.StatusInternalServerError)
 		return MediaIntent{}, nil
 	}
@@ -285,10 +288,12 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 	searchResults, err := searchSeerr(intent.Title)
 	if err != nil {
 		log.Printf("ERROR searchSeerr: %v", err)
+		log.Println("────────────────────────────────────────")
 		respondWithError(w, "Failed to search Seerr", http.StatusInternalServerError)
 		return MediaIntent{}, nil
 	}
 	if len(searchResults) == 0 {
+		log.Println("────────────────────────────────────────")
 		respondWithError(w, "Media not found", http.StatusNotFound)
 		return MediaIntent{}, nil
 	}
@@ -347,6 +352,7 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 		}
 	}
 
+	log.Println("────────────────────────────────────────")
 	respondWithError(w, "Sorry, I couldn't find that media.", http.StatusNotFound)
 	return MediaIntent{}, nil
 }
@@ -520,6 +526,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 		title, mediaType, seerrMediaID, mediaStatus, err := fetchLatestSeerrRequest()
 		if err != nil {
 			log.Printf("ERROR fetchLatestSeerrRequest: %v", err)
+			log.Println("────────────────────────────────────────")
 			respondWithError(w, "No recent request found in Seerr.", http.StatusNotFound)
 			return
 		}
@@ -546,6 +553,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 
 	// The search result ID is the TMDB/TVDB ID; the media endpoint needs Seerr's own ID.
 	if matched.MediaInfo == nil || matched.MediaInfo.ID == 0 {
+		log.Println("────────────────────────────────────────")
 		respondWithJSON(w, http.StatusNotFound, DeleteResponse{
 			Message:   fmt.Sprintf("%s exists but has no active entry in Seerr — nothing to remove.", intent.Title),
 			Title:     intent.Title,
@@ -559,20 +567,16 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // executeDelete removes files from Sonarr/Radarr and cleans up the Seerr entry.
-// Shared by both normal delete and "delete last request".
-// Status 3/4: removes files first, then clears Seerr.
-// Status 1/2: no files yet, skips straight to Seerr cleanup.
 func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSearchResult) {
 	seerrMediaID := matched.MediaInfo.ID
 
-	// Status 3=Available, 4=Partial → has files. Status 1/2/5 → no files to remove.
+	// Skip file removal if media has no files yet.
 	hasFiles := matched.MediaInfo.Status == 3 || matched.MediaInfo.Status == 4
 
-	var filesRemoved bool
 	var fileRemoveErr error
 
 	if hasFiles {
-		filesRemoved, fileRemoveErr = removeFromArr(seerrMediaID, intent.MediaType)
+		_, fileRemoveErr = removeFromArr(seerrMediaID, intent.MediaType)
 		if fileRemoveErr != nil {
 			log.Printf("ERROR removeFromArr: %v — will still attempt Seerr cleanup", fileRemoveErr)
 		}
@@ -595,18 +599,7 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 		}
 	}
 
-	// Build an accurate response message reflecting what actually happened.
-	var message string
-	switch {
-	case filesRemoved:
-		message = fmt.Sprintf("%s removed from %s successfully.", intent.Title, arrName(intent.MediaType))
-	case !hasFiles:
-		message = fmt.Sprintf("%s request deleted. No files were downloaded yet.", intent.Title)
-	case fileRemoveErr == nil:
-		message = fmt.Sprintf("%s — Seerr entry cleared. Files were already missing from %s.", intent.Title, arrName(intent.MediaType))
-	default:
-		message = fmt.Sprintf("%s — Seerr entry cleared, but file removal from %s failed.", intent.Title, arrName(intent.MediaType))
-	}
+	message := fmt.Sprintf("%s deleted successfully.", intent.Title)
 
 	log.Println(message)
 	log.Println("────────────────────────────────────────")
@@ -862,7 +855,8 @@ func verifyGeminiModel(apiKey, modelName string) {
 }
 
 func extractMediaIntent(prompt string) (MediaIntent, error) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	model := geminiClient.GenerativeModel(cfg.LLMModel)
 	model.SetTemperature(0)
