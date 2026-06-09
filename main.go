@@ -1085,6 +1085,7 @@ pre { white-space: pre-wrap; word-wrap: break-word; }
 </style>
 </head><body>
 <pre>%s</pre>
+<script>window.scrollTo(0, document.body.scrollHeight);</script>
 </body></html>`, logsBuf.String())
 }
 
