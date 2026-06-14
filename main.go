@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,7 +84,12 @@ func (b *logBuffer) Write(p []byte) (int, error) {
 func (b *logBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return strings.Join(b.lines, "\n") + "\n"
+	var sb strings.Builder
+	for _, line := range b.lines {
+		sb.WriteString(line)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
 }
 
 var logsBuf = newLogBuffer(1000)
@@ -215,7 +221,7 @@ func main() {
 |  |___/\___\___|_| |_| |_|  |
 |____________________________|
  
-  Version:  1.0.3
+  Version:  1.0.4
   Port:     %s
   Model:    %s
   Seerr:    %s
@@ -224,12 +230,13 @@ func main() {
    
 `, cfg.Port, cfg.LLMModel, cfg.SeerrURL, cfg.RadarrProfile, cfg.SonarrProfile)
 
-	verifyGeminiModel(cfg.LLMAPIKey, cfg.LLMModel)
+	go verifyGeminiModel(cfg.LLMAPIKey, cfg.LLMModel)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/request", handleRequest)
 	mux.HandleFunc("/api/delete", handleDelete)
 	mux.HandleFunc("/logs", handleLogs)
+	mux.HandleFunc("/logs/raw", handleLogsRaw)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
@@ -473,9 +480,10 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	profileID := defaultProfile(intent.MediaType)
-	if err := requestMedia(intent, matched.ID); err != nil {
+	profileID, err := requestMedia(intent, matched.ID)
+	if err != nil {
 		log.Printf("ERROR requestMedia: %v", err)
+		log.Println("────────────────────────────────────────")
 		respondWithError(w, "Failed to request media", http.StatusInternalServerError)
 		return
 	}
@@ -620,7 +628,7 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 // fetchLatestSeerrRequest returns the most recent Seerr request (title, type, ID, status).
 // Used by "delete last request" to skip the LLM entirely.
 func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int, mediaStatus int, err error) {
-	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&filter=all", cfg.SeerrURL)
+	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&sortOrder=desc&filter=all", cfg.SeerrURL)
 	req, _ := http.NewRequest(http.MethodGet, reqURL, nil)
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
 
@@ -923,6 +931,9 @@ func parseAndValidateIntent(raw string) (MediaIntent, error) {
 			}
 		case []any, nil:
 			// valid — JSON always unmarshals arrays as []any, never []int
+		case float64:
+			// Gemini occasionally returns a scalar instead of a one-element array
+			intent.Seasons = []any{v}
 		default:
 			intent.Seasons = nil
 		}
@@ -997,7 +1008,7 @@ func fetchTVSeasonCount(tvID int) (int, error) {
 // Seerr – request
 // ---------------------------------------------------------------------------
 
-func requestMedia(intent MediaIntent, mediaID int) error {
+func requestMedia(intent MediaIntent, mediaID int) (int, error) {
 	profileID := defaultProfile(intent.MediaType)
 
 	payload := RequestPayload{
@@ -1053,21 +1064,34 @@ func requestMedia(intent MediaIntent, mediaID int) error {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return profileID, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("Seerr returned status %d", resp.StatusCode)
+		return profileID, fmt.Errorf("Seerr returned status %d", resp.StatusCode)
 	}
-	return nil
+	return profileID, nil
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-// handleLogs serves recent logs as a styled HTML page with auto-refresh.
+// handleLogsRaw serves the raw log buffer as plain text for JS polling.
+// GET /logs/raw
+func handleLogsRaw(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		respondWithError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprint(w, logsBuf.String())
+}
+
+// handleLogs serves recent logs as a styled HTML page with live JS polling.
+// Scroll position is preserved between updates; auto-scroll only fires when
+// already at the bottom.
 // GET /logs
 func handleLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -1079,7 +1103,6 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html><head>
 <title>Seerri logs</title>
-<meta http-equiv="refresh" content="10">
 <link rel="icon" type="image/png" sizes="32x32" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <style>
@@ -1087,15 +1110,25 @@ body { background: #0d1117; color: #c9d1d9; font-family: monospace; font-size: 1
 pre { white-space: pre-wrap; word-wrap: break-word; }
 </style>
 </head><body>
-<pre>%s</pre>
-<script>window.scrollTo(0, document.body.scrollHeight);</script>
-</body></html>`, logsBuf.String())
+<pre id="log">%s</pre>
+<script>
+var pre = document.getElementById('log');
+window.scrollTo(0, document.body.scrollHeight);
+setInterval(function() {
+	var atBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 50;
+	fetch('/logs/raw').then(function(r) { return r.text(); }).then(function(text) {
+		pre.textContent = text;
+		if (atBottom) window.scrollTo(0, document.body.scrollHeight);
+	});
+}, 10000);
+</script>
+</body></html>`, html.EscapeString(logsBuf.String()))
 }
 
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS, DELETE")
+		w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -1127,13 +1160,11 @@ func mustEnvInt(key string) int {
 	return i
 }
 
-func mustEnv(keys ...string) string {
-	for _, k := range keys {
-		if v := os.Getenv(k); v != "" {
-			return v
-		}
+func mustEnv(key string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
-	log.Fatalf("Missing required environment variable (tried: %s)", strings.Join(keys, ", "))
+	log.Fatalf("Missing required environment variable: %s", key)
 	return ""
 }
 
