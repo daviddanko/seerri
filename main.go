@@ -215,7 +215,7 @@ func main() {
 |  |___/\___\___|_| |_| |_|  |
 |____________________________|
  
-  Version:  1.0.2
+  Version:  1.0.3
   Port:     %s
   Model:    %s
   Seerr:    %s
@@ -412,7 +412,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		// Fallback: use total season count if no season info available
+		// Fallback: use total season count if no season info available.
 		if highest == 0 {
 			total, err := fetchTVSeasonCount(matched.ID)
 			if err == nil && total > 0 {
@@ -580,13 +580,12 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 	// Seerr statuses: 2=Pending, 3=Processing, 4=Partially Available, 5=Available
 	hasFiles := matched.MediaInfo.Status == 4 || matched.MediaInfo.Status == 5
 
-	var fileRemoveErr error
-
 	if hasFiles {
-		_, fileRemoveErr = removeFromArr(seerrMediaID, intent.MediaType)
-		if fileRemoveErr != nil {
-			log.Printf("ERROR removeFromArr: %v — will still attempt Seerr cleanup", fileRemoveErr)
+		if err := removeFromArr(seerrMediaID, intent.MediaType); err != nil {
+			log.Printf("ERROR removeFromArr: %v — will still attempt Seerr cleanup", err)
 		}
+	} else {
+		log.Printf("Status=%d — no files to remove from %s, skipping file deletion", matched.MediaInfo.Status, arrName(intent.MediaType))
 	}
 
 	// Always clean up Seerr entry. Falls back to per-request deletion if full clear fails.
@@ -706,8 +705,8 @@ func fetchMediaTitle(tmdbID int, mediaType string) (string, error) {
 }
 
 // removeFromArr deletes media files from Sonarr/Radarr via Seerr.
-// Returns (true, nil) on success, (false, nil) if 404 (already gone), (false, err) otherwise.
-func removeFromArr(mediaID int, mediaType string) (bool, error) {
+// Returns nil on success or if files were already gone (404).
+func removeFromArr(mediaID int, mediaType string) error {
 	deleteURL := fmt.Sprintf("%s/api/v1/media/%d/file", cfg.SeerrURL, mediaID)
 
 	req, _ := http.NewRequest(http.MethodDelete, deleteURL, nil)
@@ -718,18 +717,18 @@ func removeFromArr(mediaID int, mediaType string) (bool, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
 		log.Printf("Files already gone from %s", arrName(mediaType))
-		return false, nil
+		return nil
 	}
 	if resp.StatusCode >= 400 {
-		return false, fmt.Errorf("Seerr returned status %d", resp.StatusCode)
+		return fmt.Errorf("Seerr returned status %d", resp.StatusCode)
 	}
-	return true, nil
+	return nil
 }
 
 // clearSeerrMedia removes the Seerr entry and all associated requests ("Clear Data").
@@ -882,31 +881,26 @@ func extractMediaIntent(prompt string) (MediaIntent, error) {
 
 	raw := fmt.Sprint(resp.Candidates[0].Content.Parts[0])
 
-	// Clean markdown fencing from log output
-	cleanRaw := raw
-	cleanRaw = strings.TrimPrefix(cleanRaw, "```json\n")
-	cleanRaw = strings.TrimPrefix(cleanRaw, "```json")
-	cleanRaw = strings.TrimPrefix(cleanRaw, "```\n")
-	cleanRaw = strings.TrimPrefix(cleanRaw, "```")
-	cleanRaw = strings.TrimSuffix(cleanRaw, "\n```")
-	cleanRaw = strings.TrimSuffix(cleanRaw, "```")
-	cleanRaw = strings.TrimSpace(cleanRaw)
-	log.Printf("Gemini raw output: %s", cleanRaw)
+	// Strip markdown fencing for both logging and parsing.
+	clean := strings.TrimPrefix(raw, "```json\n")
+	clean = strings.TrimPrefix(clean, "```json")
+	clean = strings.TrimPrefix(clean, "```\n")
+	clean = strings.TrimPrefix(clean, "```")
+	clean = strings.TrimSuffix(clean, "\n```")
+	clean = strings.TrimSuffix(clean, "```")
+	clean = strings.TrimSpace(clean)
+	log.Printf("Gemini output: %s", clean)
 
-	start := strings.Index(raw, "{")
-	end := strings.LastIndex(raw, "}")
+	start := strings.Index(clean, "{")
+	end := strings.LastIndex(clean, "}")
 	if start == -1 || end == -1 || end <= start {
 		return MediaIntent{}, fmt.Errorf("no JSON found in Gemini response")
 	}
 
-	return parseAndValidateIntent(raw[start : end+1])
+	return parseAndValidateIntent(clean[start : end+1])
 }
 
 func parseAndValidateIntent(raw string) (MediaIntent, error) {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "```json")
-	raw = strings.TrimPrefix(raw, "```")
-	raw = strings.TrimSuffix(raw, "```")
 	raw = strings.TrimSpace(raw)
 
 	var intent MediaIntent
@@ -1073,7 +1067,8 @@ func requestMedia(intent MediaIntent, mediaID int) error {
 // Helpers
 // ---------------------------------------------------------------------------
 
-// handleLogs serves recent application logs as a styled HTML page.
+// handleLogs serves recent logs as a styled HTML page with auto-refresh.
+// GET /logs
 func handleLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respondWithError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1084,6 +1079,7 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html><head>
 <title>Seerri logs</title>
+<meta http-equiv="refresh" content="10">
 <link rel="icon" type="image/png" sizes="32x32" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <style>
