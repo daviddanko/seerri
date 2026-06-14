@@ -241,8 +241,8 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "assets/icon.png")
+	mux.HandleFunc("/seerri.png", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "assets/seerri.png")
 	})
 
 	if err := http.ListenAndServe(":"+cfg.Port, corsMiddleware(mux)); err != nil {
@@ -1103,8 +1103,8 @@ func handleLogs(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html><head>
 <title>Seerri logs</title>
-<link rel="icon" type="image/png" sizes="32x32" href="/icon.png">
-<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/seerri.png">
+<link rel="apple-touch-icon" href="/seerri.png">
 <style>
 body { background: #0d1117; color: #c9d1d9; font-family: monospace; font-size: 13px; padding: 20px; }
 pre { white-space: pre-wrap; word-wrap: break-word; }
