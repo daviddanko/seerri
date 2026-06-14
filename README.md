@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="180" alt="Seerri Logo" />
+  <img src="assets/seerri.png" width="180" alt="Seerri Logo" />
 </p>
 
 <h1 align="center">Seerri</h1>
