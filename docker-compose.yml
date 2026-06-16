@@ -1,0 +1,20 @@
+services:
+  seerri:
+    image: daviddanko/seerri:latest
+    container_name: seerri
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      # --- Required ---
+      - SEERR_URL=https://seerr.yourdomain.com
+      - SEERR_API_KEY=your_seerr_api_key
+      - LLM_API_KEY=your_gemini_api_key
+      - RADARR_DEFAULT_PROFILE_ID=1
+      - SONARR_DEFAULT_PROFILE_ID=1
+      # --- Optional ---
+      - LLM_MODEL=gemini-2.5-flash
+      - PORT=4000
+      - TZ=Europe/London
+    volumes:
+      - ./logs:/logs
