@@ -74,14 +74,14 @@ All matching and decision logic is handled by the application using real Seerr d
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `SEERR_URL` | ✅ | — | Base URL of your Seerr instance, e.g. `https://seerr.yourdomain.com` |
-| `SEERR_API_KEY` | ✅ | — | Seerr API key (Settings → General → API Key) |
-| `LLM_API_KEY` | ✅ | — | Google Gemini API key |
-| `RADARR_DEFAULT_PROFILE_ID` | ✅ | — | Radarr quality profile ID to use for movies |
-| `SONARR_DEFAULT_PROFILE_ID` | ✅ | — | Sonarr quality profile ID to use for TV shows |
-| `LLM_MODEL` | ❌ | `gemini-2.5-flash` | Gemini model name, e.g. `gemini-3.5-flash` |
-| `PORT` | ❌ | `4000` | Port the server listens on |
-| `TZ` | ❌ | `UTC` | Timezone for logs, e.g. `Europe/London` |
+| `SEERR_URL` | Yes | — | Base URL of your Seerr instance, e.g. `https://seerr.yourdomain.com` |
+| `SEERR_API_KEY` | Yes | — | Seerr API key (Settings → General → API Key) |
+| `LLM_API_KEY` | Yes | — | Google Gemini API key |
+| `RADARR_DEFAULT_PROFILE_ID` | Yes | — | Radarr quality profile ID to use for movies |
+| `SONARR_DEFAULT_PROFILE_ID` | Yes | — | Sonarr quality profile ID to use for TV shows |
+| `LLM_MODEL` | No | `gemini-2.5-flash` | Gemini model name, e.g. `gemini-3.5-flash` |
+| `PORT` | No | `4000` | Port the server listens on |
+| `TZ` | No | `UTC` | Timezone for logs, e.g. `Europe/London` |
 
 ## Finding your profile IDs for Radarr/Sonarr
 
