@@ -4,6 +4,8 @@
 
 <h1 align="center">Seerri</h1>
 
+<br>
+
 <p align="center">
   <strong>The conversational bridge between your voice and your media library.</strong>
 </p>
