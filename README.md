@@ -2,9 +2,7 @@
   <img src="assets/seerri.png" width="180" alt="Seerri Logo" />
 </p>
 
-<h1 align="center">Seerri</h1>
-
-<br>
+<h1 align="center">Seerri<br><br></h1>
 
 <p align="center">
   <strong>The conversational bridge between your voice and your media library.</strong>
