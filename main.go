@@ -669,7 +669,7 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 
 	var result struct {
 		PageInfo struct {
-			Total int `json:"total"`
+			Results int `json:"results"`
 		} `json:"pageInfo"`
 		Results []struct {
 			ID    int `json:"id"`
@@ -685,10 +685,10 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 		return "", "", 0, 0, fmt.Errorf("failed to decode requests: %w", err)
 	}
 
-	log.Printf("Seerr request list: total=%d returned=%d", result.PageInfo.Total, len(result.Results))
+	log.Printf("Seerr request list: total=%d returned=%d", result.PageInfo.Results, len(result.Results))
 
 	if len(result.Results) == 0 {
-		return "", "", 0, 0, fmt.Errorf("no requests found in Seerr (total=%d)", result.PageInfo.Total)
+		return "", "", 0, 0, fmt.Errorf("no requests found in Seerr (total=%d)", result.PageInfo.Results)
 	}
 
 	latest := result.Results[0]
@@ -867,7 +867,7 @@ Examples:
 - "The second and third season of Lost" → {"title":"Lost","mediaType":"tv","seasons":[2,3]}
 - "Breaking Bad season 2" → {"title":"Breaking Bad","mediaType":"tv","seasons":[2]}
 - "All seasons of Friends" → {"title":"Friends","mediaType":"tv","seasons":"all"}
-- "The second Godfather movie" → {"title":"The Godfather Part 2","mediaType":"movie"}
+- "Toy story five" → {"title":"Toy Story 5","mediaType":"movie"}
 - "The batman movie from 2022" → {"title":"The Batman","mediaType":"movie","year":2022}
 - "Avengers" → {"title":"The Avengers","mediaType":"movie"}
 - "Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
