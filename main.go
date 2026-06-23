@@ -896,11 +896,11 @@ func fetchSeerrUsername(userID int) string {
 	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil {
 		return ""
 	}
-	if u.Username != "" {
-		return u.Username
-	}
 	if u.PlexUsername != "" {
 		return u.PlexUsername
+	}
+	if u.Username != "" {
+		return u.Username
 	}
 	return u.Email
 }
