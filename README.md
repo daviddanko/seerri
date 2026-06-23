@@ -82,6 +82,7 @@ All matching and decision logic is handled by the application using real Seerr d
 | `LLM_MODEL` | No | `gemini-2.5-flash` | Gemini model name, e.g. `gemini-3.5-flash` |
 | `PORT` | No | `4000` | Port the server listens on |
 | `TZ` | No | `UTC` | Timezone for logs, e.g. `Europe/London` |
+| `SEERR_LAST_REQUEST_DELETE_USER_ID` | No | — | Seerr user ID — scopes "delete last request" to only your requests. Find yours at `GET /api/v1/auth/me` or in any request response under `requestedBy.id` |
 
 ## Finding your profile IDs for Radarr/Sonarr
 
@@ -131,6 +132,7 @@ services:
       - SONARR_DEFAULT_PROFILE_ID=ID
       - PORT=4000
       - TZ=Europe/London
+      # - SEERR_LAST_REQUEST_DELETE_USER_ID=1
     volumes:
       - /path/to/config/seerri:/logs
 ```

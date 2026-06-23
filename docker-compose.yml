@@ -16,5 +16,6 @@ services:
       - LLM_MODEL=gemini-2.5-flash
       - PORT=4000
       - TZ=Europe/London
+      # - SEERR_LAST_REQUEST_DELETE_USER_ID=1
     volumes:
       - ./logs:/logs

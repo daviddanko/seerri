@@ -25,13 +25,14 @@ import (
 // ---------------------------------------------------------------------------
 
 type Config struct {
-	Port          string
-	SeerrURL      string
-	SeerrAPIKey   string
-	LLMAPIKey     string
-	RadarrProfile int
-	SonarrProfile int
-	LLMModel      string
+	Port                string
+	SeerrURL            string
+	SeerrAPIKey         string
+	LLMAPIKey           string
+	RadarrProfile       int
+	SonarrProfile       int
+	LLMModel            string
+	SeerrLastRequestDeleteUserID  int
 }
 
 var geminiClient *genai.Client
@@ -192,13 +193,14 @@ func main() {
 	}
 
 	cfg = Config{
-		Port:          getEnv("PORT", "4000"),
-		SeerrURL:      mustEnv("SEERR_URL"),
-		SeerrAPIKey:   mustEnv("SEERR_API_KEY"),
-		LLMAPIKey:     llmAPIKey,
-		RadarrProfile: mustEnvInt("RADARR_DEFAULT_PROFILE_ID"),
-		SonarrProfile: mustEnvInt("SONARR_DEFAULT_PROFILE_ID"),
-		LLMModel:      strings.TrimPrefix(getEnv("LLM_MODEL", "gemini-2.5-flash"), "models/"),
+		Port:               getEnv("PORT", "4000"),
+		SeerrURL:           mustEnv("SEERR_URL"),
+		SeerrAPIKey:        mustEnv("SEERR_API_KEY"),
+		LLMAPIKey:          llmAPIKey,
+		RadarrProfile:      mustEnvInt("RADARR_DEFAULT_PROFILE_ID"),
+		SonarrProfile:      mustEnvInt("SONARR_DEFAULT_PROFILE_ID"),
+		LLMModel:           strings.TrimPrefix(getEnv("LLM_MODEL", "gemini-2.5-flash"), "models/"),
+		SeerrLastRequestDeleteUserID: getEnvInt("SEERR_LAST_REQUEST_DELETE_USER_ID", 0),
 	}
 
 	// Cache system prompt once — same for every request.
@@ -227,8 +229,14 @@ func main() {
   Seerr:    %s
   Radarr:   profile %d
   Sonarr:   profile %d
-   
-`, cfg.Port, cfg.LLMModel, cfg.SeerrURL, cfg.RadarrProfile, cfg.SonarrProfile)
+  User ID:  %s
+
+`, cfg.Port, cfg.LLMModel, cfg.SeerrURL, cfg.RadarrProfile, cfg.SonarrProfile, func() string {
+		if cfg.SeerrLastRequestDeleteUserID > 0 {
+			return strconv.Itoa(cfg.SeerrLastRequestDeleteUserID)
+		}
+		return "any"
+	}())
 
 	go verifyGeminiModel(cfg.LLMAPIKey, cfg.LLMModel)
 
@@ -440,9 +448,11 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		case 5:
 			alreadyMsg = fmt.Sprintf("%s is already available.", intent.Title)
 		case 3:
-			alreadyMsg = fmt.Sprintf("%s is currently downloading.", intent.Title)
-		case 2:
 			alreadyMsg = fmt.Sprintf("%s has already been requested.", intent.Title)
+		case 2:
+			alreadyMsg = fmt.Sprintf("%s is pending approval.", intent.Title)
+		case 6:
+			alreadyMsg = fmt.Sprintf("%s is blocklisted.", intent.Title)
 		}
 		if alreadyMsg != "" {
 			log.Println(alreadyMsg)
@@ -593,7 +603,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSearchResult) {
 	seerrMediaID := matched.MediaInfo.ID
 
-	// Seerr statuses: 2=Pending, 3=Processing, 4=Partially Available, 5=Available
+	// Seerr statuses: 2=Pending, 3=Processing, 4=Partially Available, 5=Available, 6=Blocklisted, 7=Deleted
 	hasFiles := matched.MediaInfo.Status == 4 || matched.MediaInfo.Status == 5
 
 	if hasFiles {
@@ -637,6 +647,9 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 // Used by "delete last request" to skip the LLM entirely.
 func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int, mediaStatus int, err error) {
 	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&sortDirection=desc&filter=all", cfg.SeerrURL)
+	if cfg.SeerrLastRequestDeleteUserID > 0 {
+		reqURL += fmt.Sprintf("&requestedBy=%d", cfg.SeerrLastRequestDeleteUserID)
+	}
 	req, _ := http.NewRequest(http.MethodGet, reqURL, nil)
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
 
@@ -1188,6 +1201,15 @@ func mustEnv(key string) string {
 func getEnv(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok {
 		return v
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	if v, ok := os.LookupEnv(key); ok {
+		if i, err := strconv.Atoi(v); err == nil {
+			return i
+		}
 	}
 	return fallback
 }
