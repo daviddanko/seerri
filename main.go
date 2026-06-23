@@ -233,7 +233,11 @@ func main() {
 
 `, cfg.Port, cfg.LLMModel, cfg.SeerrURL, cfg.RadarrProfile, cfg.SonarrProfile, func() string {
 		if cfg.SeerrLastRequestDeleteUserID > 0 {
-			return strconv.Itoa(cfg.SeerrLastRequestDeleteUserID)
+			label := strconv.Itoa(cfg.SeerrLastRequestDeleteUserID)
+			if name := fetchSeerrUsername(cfg.SeerrLastRequestDeleteUserID); name != "" {
+				label += " (" + name + ")"
+			}
+			return label
 		}
 		return "any"
 	}())
@@ -875,6 +879,31 @@ JSON only. Clean title. No filler words.`, currentYear, currentYear)
 // ---------------------------------------------------------------------------
 // LLM – Gemini
 // ---------------------------------------------------------------------------
+
+func fetchSeerrUsername(userID int) string {
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/user/%d", cfg.SeerrURL, userID), nil)
+	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
+	resp, err := httpClientShort.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	defer resp.Body.Close()
+	var u struct {
+		Username     string `json:"username"`
+		PlexUsername string `json:"plexUsername"`
+		Email        string `json:"email"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil {
+		return ""
+	}
+	if u.Username != "" {
+		return u.Username
+	}
+	if u.PlexUsername != "" {
+		return u.PlexUsername
+	}
+	return u.Email
+}
 
 func verifyGeminiModel(apiKey, modelName string) {
 	url := "https://generativelanguage.googleapis.com/v1beta/models/" + modelName
