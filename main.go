@@ -435,8 +435,16 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Check existing status.
 	if matched.MediaInfo != nil {
 		status := matched.MediaInfo.Status
-		if status == 2 || status == 3 || status == 5 {
-			alreadyMsg := fmt.Sprintf("%s is already processing, available, or has been requested.", intent.Title)
+		var alreadyMsg string
+		switch status {
+		case 5:
+			alreadyMsg = fmt.Sprintf("%s is already available.", intent.Title)
+		case 3:
+			alreadyMsg = fmt.Sprintf("%s is currently downloading.", intent.Title)
+		case 2:
+			alreadyMsg = fmt.Sprintf("%s has already been requested.", intent.Title)
+		}
+		if alreadyMsg != "" {
 			log.Println(alreadyMsg)
 			log.Println("────────────────────────────────────────")
 			respondWithJSON(w, http.StatusOK, RequestResponse{
@@ -628,7 +636,7 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 // fetchLatestSeerrRequest returns the most recent Seerr request (title, type, ID, status).
 // Used by "delete last request" to skip the LLM entirely.
 func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int, mediaStatus int, err error) {
-	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&sortOrder=desc&filter=all", cfg.SeerrURL)
+	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&sortDirection=desc&filter=all", cfg.SeerrURL)
 	req, _ := http.NewRequest(http.MethodGet, reqURL, nil)
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
 
@@ -638,7 +646,14 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return "", "", 0, 0, fmt.Errorf("Seerr request list returned status %d", resp.StatusCode)
+	}
+
 	var result struct {
+		PageInfo struct {
+			Total int `json:"total"`
+		} `json:"pageInfo"`
 		Results []struct {
 			ID    int `json:"id"`
 			Media struct {
@@ -653,8 +668,10 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 		return "", "", 0, 0, fmt.Errorf("failed to decode requests: %w", err)
 	}
 
+	log.Printf("Seerr request list: total=%d returned=%d", result.PageInfo.Total, len(result.Results))
+
 	if len(result.Results) == 0 {
-		return "", "", 0, 0, fmt.Errorf("no requests found in Seerr")
+		return "", "", 0, 0, fmt.Errorf("no requests found in Seerr (total=%d)", result.PageInfo.Total)
 	}
 
 	latest := result.Results[0]
