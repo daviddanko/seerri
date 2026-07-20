@@ -83,6 +83,7 @@ All matching and decision logic is handled by the application using real Seerr d
 | `PORT` | No | `4000` | Port the server listens on |
 | `TZ` | No | `UTC` | Timezone for logs, e.g. `Europe/London` |
 | `SEERR_LAST_REQUEST_DELETE_USER_ID` | No | — | Seerr user ID — scopes "delete last request" to only your requests. Find yours at `GET /api/v1/auth/me` or in any request response under `requestedBy.id` |
+| `LOG_LEVEL` | No | `info` | Set to `debug` for verbose `[DEBUG]`-tagged logs (search results, request payloads, Seerr error bodies) |
 
 ## Finding your profile IDs for Radarr/Sonarr
 
@@ -133,6 +134,7 @@ services:
       - PORT=4000
       - TZ=Europe/London
       # - SEERR_LAST_REQUEST_DELETE_USER_ID=1
+      # - LOG_LEVEL=debug
     volumes:
       - /path/to/config/seerri:/logs
 ```
