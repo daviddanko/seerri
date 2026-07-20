@@ -33,6 +33,14 @@ type Config struct {
 	SonarrProfile       int
 	LLMModel            string
 	SeerrLastRequestDeleteUserID  int
+	LogLevel            string
+}
+
+// debugf logs only when LOG_LEVEL=debug, tagged with [DEBUG].
+func debugf(format string, args ...any) {
+	if cfg.LogLevel == "debug" {
+		log.Printf("[DEBUG] "+format, args...)
+	}
 }
 
 var geminiClient *genai.Client
@@ -119,8 +127,18 @@ type MediaIntent struct {
 type SeerrSearchResult struct {
 	ID          int        `json:"id"`
 	MediaType   string     `json:"mediaType"`
+	Title       string     `json:"title"` // movies
+	Name        string     `json:"name"`  // tv shows
 	ReleaseDate string     `json:"releaseDate"`
 	MediaInfo   *MediaInfo `json:"mediaInfo,omitempty"`
+}
+
+// displayTitle returns the movie title or tv show name, whichever is set.
+func (r *SeerrSearchResult) displayTitle() string {
+	if r.Title != "" {
+		return r.Title
+	}
+	return r.Name
 }
 
 type MediaInfo struct {
@@ -201,6 +219,7 @@ func main() {
 		SonarrProfile:      mustEnvInt("SONARR_DEFAULT_PROFILE_ID"),
 		LLMModel:           strings.TrimPrefix(getEnv("LLM_MODEL", "gemini-2.5-flash"), "models/"),
 		SeerrLastRequestDeleteUserID: getEnvInt("SEERR_LAST_REQUEST_DELETE_USER_ID", 0),
+		LogLevel:           strings.ToLower(getEnv("LOG_LEVEL", "info")),
 	}
 
 	// Cache system prompt once — same for every request.
@@ -317,6 +336,15 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 		return MediaIntent{}, nil
 	}
 
+	for i := range searchResults {
+		if i >= 5 {
+			debugf("Search results: ... (%d more)", len(searchResults)-5)
+			break
+		}
+		r := &searchResults[i]
+		debugf("Search results[%d]: ID=%d MediaType=%s Title=%q", i, r.ID, r.MediaType, r.displayTitle())
+	}
+
 	// Year match takes priority — run before type match.
 	if intent.MediaType == "movie" && intent.Year > 0 {
 		for i := range searchResults {
@@ -368,6 +396,17 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 	for i := range searchResults {
 		if searchResults[i].MediaType == intent.MediaType {
 			return intent, &searchResults[i]
+		}
+	}
+
+	// LLM may have misclassified movie vs. tv. Fall back to the top
+	// search result (TMDB orders by relevance) and correct the type.
+	for i := range searchResults {
+		r := &searchResults[i]
+		if r.MediaType == "movie" || r.MediaType == "tv" {
+			debugf("No %s match; falling back to top result: ID=%d MediaType=%s Title=%q", intent.MediaType, r.ID, r.MediaType, r.displayTitle())
+			intent.MediaType = r.MediaType
+			return intent, r
 		}
 	}
 
@@ -1014,7 +1053,7 @@ func searchSeerr(title string) ([]SeerrSearchResult, error) {
 	req, _ := http.NewRequest(http.MethodGet, searchURL, nil)
 	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
 
-	log.Printf("Searching Seerr for: %s", title)
+	debugf("Searching Seerr for: %s", title)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -1059,7 +1098,7 @@ func fetchTVSeasonCount(tvID int) (int, error) {
 		return 0, fmt.Errorf("failed to decode TV detail: %w", err)
 	}
 
-	log.Printf("Fetched TV detail: id=%d totalSeasons=%d", tvID, detail.NumberOfSeasons)
+	debugf("Fetched TV detail: id=%d totalSeasons=%d", tvID, detail.NumberOfSeasons)
 	return detail.NumberOfSeasons, nil
 }
 
@@ -1117,6 +1156,8 @@ func requestMedia(intent MediaIntent, mediaID int) (int, error) {
 	}
 
 	jsonBytes, _ := json.Marshal(payload)
+	debugf("Request payload: %s", jsonBytes)
+
 	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/v1/request", cfg.SeerrURL), bytes.NewBuffer(jsonBytes))
 	req.Header.Set("X-Api-Key", cfg.SeerrAPIKey)
 	req.Header.Set("Content-Type", "application/json")
@@ -1128,6 +1169,8 @@ func requestMedia(intent MediaIntent, mediaID int) (int, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		debugf("Seerr error response: %s", body)
 		return profileID, fmt.Errorf("Seerr returned status %d", resp.StatusCode)
 	}
 	return profileID, nil
