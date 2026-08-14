@@ -302,14 +302,18 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 		log.Printf("ERROR extractMediaIntent: %v", err)
 
 		errMsg := "Failed to extract media intent."
+		statusCode := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "quota") {
 			errMsg = "Gemini rate limit exceeded."
 		} else if strings.Contains(err.Error(), "deadline exceeded") {
 			errMsg = "Gemini took too long to respond. Please try again."
+		} else if strings.Contains(err.Error(), "missing required fields") {
+			errMsg = fmt.Sprintf("Couldn't identify a movie or show titled %q.", prompt)
+			statusCode = http.StatusUnprocessableEntity
 		}
 
 		log.Println("────────────────────────────────────────")
-		respondWithError(w, errMsg, http.StatusInternalServerError)
+		respondWithError(w, errMsg, statusCode)
 		return MediaIntent{}, nil
 	}
 
