@@ -989,6 +989,10 @@ func extractMediaIntent(prompt string) (MediaIntent, error) {
 		return MediaIntent{}, fmt.Errorf("empty response from Gemini")
 	}
 
+	if c := resp.Candidates[0]; c.FinishReason != genai.FinishReasonStop {
+		log.Printf("Gemini finish reason: %s, safety ratings: %+v", c.FinishReason, c.SafetyRatings)
+	}
+
 	raw := fmt.Sprint(resp.Candidates[0].Content.Parts[0])
 
 	// Strip markdown fencing for both logging and parsing.
