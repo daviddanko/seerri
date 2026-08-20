@@ -651,14 +651,17 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 	seerrMediaID := matched.MediaInfo.ID
 
 	// Seerr statuses: 2=Pending, 3=Processing, 4=Partially Available, 5=Available, 6=Blocklisted, 7=Deleted
-	hasFiles := matched.MediaInfo.Status == 4 || matched.MediaInfo.Status == 5
+	// Status 2 (Pending) hasn't been pushed to Radarr/Sonarr yet, so there's nothing to remove there.
+	// Everything from Processing onward already has an *arr entry — the file-delete call is what
+	// actually tells Seerr to remove that entry from Radarr/Sonarr, whether or not a file exists yet.
+	pushedToArr := matched.MediaInfo.Status >= 3
 
-	if hasFiles {
+	if pushedToArr {
 		if err := removeFromArr(seerrMediaID, intent.MediaType); err != nil {
 			log.Printf("ERROR removeFromArr: %v — will still attempt Seerr cleanup", err)
 		}
 	} else {
-		log.Printf("Status=%d — no files to remove from %s, skipping file deletion", matched.MediaInfo.Status, arrName(intent.MediaType))
+		log.Printf("Status=%d — not yet pushed to %s, skipping file/entry deletion", matched.MediaInfo.Status, arrName(intent.MediaType))
 	}
 
 	// Always clean up Seerr entry. Falls back to per-request deletion if full clear fails.
