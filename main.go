@@ -556,7 +556,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	successMsg := fmt.Sprintf("%s requested successfully.", intent.Title)
 	if intent.MediaType == "tv" && intent.Seasons != nil {
 		if seasons, ok := toIntSlice(intent.Seasons); ok {
-			successMsg = fmt.Sprintf("%s season %v requested successfully.", intent.Title, seasons)
+			successMsg = fmt.Sprintf("%s %s requested successfully.", intent.Title, formatSeasons(seasons))
 		}
 	}
 
@@ -1295,6 +1295,17 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func formatSeasons(seasons []int) string {
+	if len(seasons) == 1 {
+		return fmt.Sprintf("season %d", seasons[0])
+	}
+	parts := make([]string, len(seasons))
+	for i, s := range seasons {
+		parts[i] = strconv.Itoa(s)
+	}
+	return fmt.Sprintf("seasons %s", strings.Join(parts, ", "))
 }
 
 func toIntSlice(v any) ([]int, bool) {
