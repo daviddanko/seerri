@@ -175,16 +175,21 @@ func initLogFile() *os.File {
 	var kept []string
 
 	if data, err := os.ReadFile(logFilePath); err == nil {
+		// Multi-line entries (e.g. the startup banner) only carry a timestamp
+		// on their first line; continuation lines inherit that timestamp so
+		// the whole entry ages out together instead of lingering forever.
+		lineIsOld := false
 		for _, line := range strings.Split(string(data), "\n") {
 			if line == "" {
 				continue
 			}
 			if len(line) >= 19 {
 				if t, err := time.Parse("2006/01/02 15:04:05", line[:19]); err == nil {
-					if t.Before(cutoff) {
-						continue
-					}
+					lineIsOld = t.Before(cutoff)
 				}
+			}
+			if lineIsOld {
+				continue
 			}
 			kept = append(kept, line)
 		}
