@@ -178,7 +178,9 @@ func initLogFile() *os.File {
 		// Multi-line entries (e.g. the startup banner) only carry a timestamp
 		// on their first line; continuation lines inherit that timestamp so
 		// the whole entry ages out together instead of lingering forever.
-		lineIsOld := false
+		// Defaults to old since the file is append-only (oldest content first),
+		// so any lines before the first parseable timestamp are stale leftovers.
+		lineIsOld := true
 		for _, line := range strings.Split(string(data), "\n") {
 			if line == "" {
 				continue
