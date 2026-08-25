@@ -471,27 +471,37 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Override LLM for "next season" — find highest available/requested season and request +1.
+	// Override LLM for "next season" — find the lowest season not yet
+	// requested/available and request that one (filling gaps before
+	// advancing past the highest known season).
 	if intent.MediaType == "tv" && strings.Contains(promptLower, " next ") {
-		highest := 0
-		if matched.MediaInfo != nil && len(matched.MediaInfo.Seasons) > 0 {
+		have := map[int]bool{}
+		if matched.MediaInfo != nil {
 			for _, s := range matched.MediaInfo.Seasons {
-				if s.Status != 1 && s.SeasonNumber > highest {
-					highest = s.SeasonNumber
+				if s.Status != 1 {
+					have[s.SeasonNumber] = true
 				}
 			}
 		}
-		// Fallback: use total season count if no season info available.
-		if highest == 0 {
-			total, err := fetchTVSeasonCount(matched.ID)
-			if err == nil && total > 0 {
-				highest = total
+
+		total, err := fetchTVSeasonCount(matched.ID)
+		if err != nil || total <= 0 {
+			total = len(have) + 1
+		}
+
+		next := 0
+		for s := 1; s <= total; s++ {
+			if !have[s] {
+				next = s
+				break
 			}
 		}
-		if highest > 0 {
-			intent.Seasons = []int{highest + 1}
-			log.Printf("Override: next season → %d", highest+1)
+		if next == 0 {
+			next = total + 1
 		}
+
+		intent.Seasons = []int{next}
+		log.Printf("Override: next season → %d", next)
 	}
 
 	// Check existing status.
