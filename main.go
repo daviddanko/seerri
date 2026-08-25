@@ -464,7 +464,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 			strings.Contains(promptLower, " current ") ||
 			strings.Contains(promptLower, " currently running ")) {
 
-		totalSeasons, err := fetchTVSeasonCount(matched.ID)
+		totalSeasons, _, err := fetchTVDetail(matched.ID)
 		if err == nil && totalSeasons > 0 {
 			intent.Seasons = []int{totalSeasons}
 			log.Printf("Override: last season → %d", totalSeasons)
@@ -475,16 +475,15 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// requested/available and request that one (filling gaps before
 	// advancing past the highest known season).
 	if intent.MediaType == "tv" && strings.Contains(promptLower, " next ") {
+		total, detailSeasons, err := fetchTVDetail(matched.ID)
+
 		have := map[int]bool{}
-		if matched.MediaInfo != nil {
-			for _, s := range matched.MediaInfo.Seasons {
-				if s.Status != 1 {
-					have[s.SeasonNumber] = true
-				}
+		for _, s := range detailSeasons {
+			if s.Status != 1 {
+				have[s.SeasonNumber] = true
 			}
 		}
 
-		total, err := fetchTVSeasonCount(matched.ID)
 		if err != nil || total <= 0 {
 			total = len(have) + 1
 		}
@@ -532,8 +531,9 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 		if status == 4 && intent.MediaType == "tv" {
 			if seasons, ok := toIntSlice(intent.Seasons); ok {
+				_, detailSeasons, _ := fetchTVDetail(matched.ID)
 				availableSeasons := map[int]bool{}
-				for _, s := range matched.MediaInfo.Seasons {
+				for _, s := range detailSeasons {
 					if s.Status != 1 {
 						availableSeasons[s.SeasonNumber] = true
 					}
@@ -1103,7 +1103,12 @@ func searchSeerr(title string) ([]SeerrSearchResult, error) {
 // Seerr – TV detail
 // ---------------------------------------------------------------------------
 
-func fetchTVSeasonCount(tvID int) (int, error) {
+// fetchTVDetail returns the show's total season count and its per-season
+// request/availability status. The search endpoint's mediaInfo does not
+// include per-season status — only /tv/{id} does — so callers that need to
+// know which seasons are already requested/available must use this instead
+// of a SeerrSearchResult's MediaInfo.
+func fetchTVDetail(tvID int) (totalSeasons int, seasons []SeasonStatus, err error) {
 	detailURL := fmt.Sprintf("%s/api/v1/tv/%d", cfg.SeerrURL, tvID)
 
 	req, _ := http.NewRequest(http.MethodGet, detailURL, nil)
@@ -1111,23 +1116,28 @@ func fetchTVSeasonCount(tvID int) (int, error) {
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("Seerr TV detail returned status %d", resp.StatusCode)
+		return 0, nil, fmt.Errorf("Seerr TV detail returned status %d", resp.StatusCode)
 	}
 
 	var detail struct {
-		NumberOfSeasons int `json:"numberOfSeasons"`
+		NumberOfSeasons int        `json:"numberOfSeasons"`
+		MediaInfo       *MediaInfo `json:"mediaInfo,omitempty"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
-		return 0, fmt.Errorf("failed to decode TV detail: %w", err)
+		return 0, nil, fmt.Errorf("failed to decode TV detail: %w", err)
 	}
 
-	debugf("Fetched TV detail: id=%d totalSeasons=%d", tvID, detail.NumberOfSeasons)
-	return detail.NumberOfSeasons, nil
+	if detail.MediaInfo != nil {
+		seasons = detail.MediaInfo.Seasons
+	}
+
+	debugf("Fetched TV detail: id=%d totalSeasons=%d seasons=%v", tvID, detail.NumberOfSeasons, seasons)
+	return detail.NumberOfSeasons, seasons, nil
 }
 
 // ---------------------------------------------------------------------------
