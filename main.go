@@ -456,6 +456,22 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Pad with spaces for whole-word matching.
 	promptLower := " " + strings.ToLower(reqBody.Prompt) + " "
 
+	// Memoized TV detail lookup — several checks below need per-season
+	// status but should only hit Seerr once per request.
+	var (
+		tvDetailFetched bool
+		tvTotal         int
+		tvSeasons       []SeasonStatus
+		tvDetailErr     error
+	)
+	getTVDetail := func() (int, []SeasonStatus, error) {
+		if !tvDetailFetched {
+			tvTotal, tvSeasons, tvDetailErr = fetchTVDetail(matched.ID)
+			tvDetailFetched = true
+		}
+		return tvTotal, tvSeasons, tvDetailErr
+	}
+
 	// Override LLM for "last / latest / newest / current" TV season queries.
 	if intent.MediaType == "tv" &&
 		(strings.Contains(promptLower, " last ") ||
@@ -464,7 +480,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 			strings.Contains(promptLower, " current ") ||
 			strings.Contains(promptLower, " currently running ")) {
 
-		totalSeasons, _, err := fetchTVDetail(matched.ID)
+		totalSeasons, _, err := getTVDetail()
 		if err == nil && totalSeasons > 0 {
 			intent.Seasons = []int{totalSeasons}
 			log.Printf("Override: last season → %d", totalSeasons)
@@ -475,7 +491,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// requested/available and request that one (filling gaps before
 	// advancing past the highest known season).
 	if intent.MediaType == "tv" && strings.Contains(promptLower, " next ") {
-		total, detailSeasons, err := fetchTVDetail(matched.ID)
+		total, detailSeasons, err := getTVDetail()
 
 		have := map[int]bool{}
 		for _, s := range detailSeasons {
@@ -531,7 +547,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 		if status == 4 && intent.MediaType == "tv" {
 			if seasons, ok := toIntSlice(intent.Seasons); ok {
-				_, detailSeasons, _ := fetchTVDetail(matched.ID)
+				_, detailSeasons, _ := getTVDetail()
 				availableSeasons := map[int]bool{}
 				for _, s := range detailSeasons {
 					if s.Status != 1 {
