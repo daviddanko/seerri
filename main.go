@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -233,7 +234,11 @@ func main() {
 	systemPrompt = baseSystemPrompt(time.Now().Year())
 
 	var err error
-	geminiClient, err = genai.NewClient(context.Background(), option.WithAPIKey(cfg.LLMAPIKey))
+	// DisableKeepAlives: Gemini calls are infrequent, and a pooled connection left idle
+	// for hours gets silently dropped by NAT/firewalls in between, causing the next
+	// request to hang until its context deadline. A fresh connection per call avoids that.
+	geminiHTTPClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	geminiClient, err = genai.NewClient(context.Background(), option.WithAPIKey(cfg.LLMAPIKey), option.WithHTTPClient(geminiHTTPClient))
 	if err != nil {
 		log.Fatalf("Failed to init Gemini client: %v", err)
 	}
@@ -1007,6 +1012,15 @@ func verifyGeminiModel(apiKey, modelName string) {
 }
 
 func extractMediaIntent(prompt string) (MediaIntent, error) {
+	intent, err := extractMediaIntentOnce(prompt)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) {
+		log.Printf("extractMediaIntent timed out, retrying once: %v", err)
+		intent, err = extractMediaIntentOnce(prompt)
+	}
+	return intent, err
+}
+
+func extractMediaIntentOnce(prompt string) (MediaIntent, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
