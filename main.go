@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
-	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,15 +26,15 @@ import (
 // ---------------------------------------------------------------------------
 
 type Config struct {
-	Port                string
-	SeerrURL            string
-	SeerrAPIKey         string
-	LLMAPIKey           string
-	RadarrProfile       int
-	SonarrProfile       int
-	LLMModel            string
-	SeerrLastRequestDeleteUserID  int
-	LogLevel            string
+	Port                         string
+	SeerrURL                     string
+	SeerrAPIKey                  string
+	LLMAPIKey                    string
+	RadarrProfile                int
+	SonarrProfile                int
+	LLMModel                     string
+	SeerrLastRequestDeleteUserID int
+	LogLevel                     string
 }
 
 // debugf logs only when LOG_LEVEL=debug, tagged with [DEBUG].
@@ -45,6 +45,20 @@ func debugf(format string, args ...any) {
 }
 
 var geminiClient *genai.Client
+
+// apiKeyTransport adds the Gemini API key header to every request. Needed because
+// option.WithHTTPClient bypasses the credential injection that option.WithAPIKey
+// would otherwise perform.
+type apiKeyTransport struct {
+	key  string
+	base http.RoundTripper
+}
+
+func (t *apiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("x-goog-api-key", t.key)
+	return t.base.RoundTrip(req)
+}
 
 // Cached at startup so they are not recomputed on every request.
 var systemPrompt string
@@ -219,15 +233,15 @@ func main() {
 	}
 
 	cfg = Config{
-		Port:               getEnv("PORT", "4000"),
-		SeerrURL:           mustEnv("SEERR_URL"),
-		SeerrAPIKey:        mustEnv("SEERR_API_KEY"),
-		LLMAPIKey:          llmAPIKey,
-		RadarrProfile:      mustEnvInt("RADARR_DEFAULT_PROFILE_ID"),
-		SonarrProfile:      mustEnvInt("SONARR_DEFAULT_PROFILE_ID"),
-		LLMModel:           strings.TrimPrefix(getEnv("LLM_MODEL", "gemini-2.5-flash"), "models/"),
+		Port:                         getEnv("PORT", "4000"),
+		SeerrURL:                     mustEnv("SEERR_URL"),
+		SeerrAPIKey:                  mustEnv("SEERR_API_KEY"),
+		LLMAPIKey:                    llmAPIKey,
+		RadarrProfile:                mustEnvInt("RADARR_DEFAULT_PROFILE_ID"),
+		SonarrProfile:                mustEnvInt("SONARR_DEFAULT_PROFILE_ID"),
+		LLMModel:                     strings.TrimPrefix(getEnv("LLM_MODEL", "gemini-2.5-flash"), "models/"),
 		SeerrLastRequestDeleteUserID: getEnvInt("SEERR_LAST_REQUEST_DELETE_USER_ID", 0),
-		LogLevel:           strings.ToLower(getEnv("LOG_LEVEL", "info")),
+		LogLevel:                     strings.ToLower(getEnv("LOG_LEVEL", "info")),
 	}
 
 	// Cache system prompt once — same for every request.
@@ -237,8 +251,15 @@ func main() {
 	// DisableKeepAlives: Gemini calls are infrequent, and a pooled connection left idle
 	// for hours gets silently dropped by NAT/firewalls in between, causing the next
 	// request to hang until its context deadline. A fresh connection per call avoids that.
-	geminiHTTPClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	geminiClient, err = genai.NewClient(context.Background(), option.WithAPIKey(cfg.LLMAPIKey), option.WithHTTPClient(geminiHTTPClient))
+	//
+	// Passing option.WithHTTPClient replaces the whole transport, so option.WithAPIKey no
+	// longer injects the credential header and every call 403s ("unregistered callers").
+	// apiKeyTransport re-adds the header ourselves.
+	geminiHTTPClient := &http.Client{Transport: &apiKeyTransport{
+		key:  cfg.LLMAPIKey,
+		base: &http.Transport{DisableKeepAlives: true},
+	}}
+	geminiClient, err = genai.NewClient(context.Background(), option.WithHTTPClient(geminiHTTPClient))
 	if err != nil {
 		log.Fatalf("Failed to init Gemini client: %v", err)
 	}
