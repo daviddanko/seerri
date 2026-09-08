@@ -259,7 +259,12 @@ func main() {
 		key:  cfg.LLMAPIKey,
 		base: &http.Transport{DisableKeepAlives: true},
 	}}
-	geminiClient, err = genai.NewClient(context.Background(), option.WithHTTPClient(geminiHTTPClient))
+	// WithAPIKey is still needed: NewClient strips WithHTTPClient when building its
+	// internal cache client (upstream issue #151), which would otherwise leave that
+	// client with no credentials and fall back to ADC.
+	geminiClient, err = genai.NewClient(context.Background(),
+		option.WithAPIKey(cfg.LLMAPIKey),
+		option.WithHTTPClient(geminiHTTPClient))
 	if err != nil {
 		log.Fatalf("Failed to init Gemini client: %v", err)
 	}
