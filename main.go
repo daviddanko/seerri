@@ -1047,7 +1047,7 @@ func extractMediaIntent(prompt string) (MediaIntent, error) {
 }
 
 func extractMediaIntentOnce(prompt string) (MediaIntent, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	model := geminiClient.GenerativeModel(cfg.LLMModel)
