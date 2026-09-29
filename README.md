@@ -34,8 +34,8 @@ Prompt → Gemini → Seerr → request/remove
 
 1. Send a natural-language prompt (e.g. "The last season of Breaking Bad")  
 2. Gemini extracts structured intent (title, media type, seasons, optional year)  
-3. Seerri searches Seerr and selects the best match  
-4. Automatically requests or removes the media  
+3. Seerri searches Seerr and selects the best match — an exact title wins over a more popular near-match  
+4. Requests or removes the media — or, if several titles fit (e.g. *The Mummy* 1999 / 2017), asks which one you meant  
 
 All matching and decision logic is handled by the application using real Seerr data — the LLM is only used for language understanding, not for determining results.
 
@@ -48,13 +48,15 @@ All matching and decision logic is handled by the application using real Seerr d
 - **Delete last request** — instantly remove the last request with "delete last request"  
 
 - **Understands intent, not just keywords** — handles seasons, ordering (latest, first, second-to-last), next season, year disambiguation, and "this/current year" references
-- **Accurate matching using real data** — all results are resolved against Seerr, not guessed  
+- **Accurate matching using real data** — all results are resolved against Seerr, not guessed; "Girls" gets you *Girls*, not *Gilmore Girls*  
+- **Asks when unsure** — when several titles match, Siri reads out the options (e.g. "The Mummy (1999)", "The Mummy (2017)") and requests the one you pick  
 
 - **No duplicates, no noise** — skips already requested or available media automatically  
 - **Voice-ready responses** — optimized output so Siri can speak results clearly  
 
 - **Model flexibility & verification** — switch Gemini models and confirm availability at startup  
-- **Rate limit handling** — clear feedback when Gemini quota is exceeded  
+- **Fallback model** — if the main Gemini model is slow, overloaded or rate-limited, a second model takes over (separate free-tier quota)  
+- **Rate limit handling** — clear feedback when Gemini quota is exceeded, including how long to wait  
 
 - **Logging** — inspect activity anytime via `/logs`, with persistent file logging (30-day retention) 
 - **Lightweight & self-hostable** — single binary, Docker-ready, low resource usage   
@@ -185,27 +187,52 @@ curl "https://generativelanguage.googleapis.com/v1beta/models" \
 
 ### Request Shortcut
 
-Available on the following [link](https://www.icloud.com/shortcuts/499be50ac60e48f08252d33fb0908b0c).
+Build it in the Shortcuts app with these actions (replace the URL with your Seerri address):
+
+```
+Ask for Text  "What would you like to download?"
+Get Contents of URL  https://your-seerri/api/request
+    Method: POST
+    Headers: Content-Type = application/json
+    Request Body: JSON
+        prompt           (Text)     = Provided Input
+        confirmIfUnsure  (Boolean)  = True
+Get Value for "options" in Contents of URL
+If Dictionary Value has any value
+    Choose from Dictionary Value
+    Get Contents of URL  https://your-seerri/api/confirm
+        Method: POST
+        Headers: Content-Type = application/json
+        Request Body: JSON
+            choice  (Text)  = Selected Item
+    Get Value for "message" in Contents of URL        ← the /api/confirm one
+    Speak Dictionary Value
+Otherwise
+    Get Value for "message" in Contents of URL        ← the first one (/api/request)
+    Speak Dictionary Value
+End If
+```
+
+Tips:
+- Variables like **Provided Input**, **Selected Item** and a specific **Contents of URL** are inserted from the variable bar above the keyboard (or **Select Variable**), not typed.
+- When Seerri is sure about the match, the request goes through immediately and Siri just reads the result. When it's unsure, Siri reads the options — answer with the name ("the 1999 one") or say "cancel" to request nothing.
+- Siri gives up waiting after about 11 seconds and says "something went wrong", but Seerri still finishes the request — check `/logs` if unsure.
+
+A simpler version without the "asks when unsure" step (no `confirmIfUnsure`, just **Get Value for "message"** → **Speak**) is available on the following [link](https://www.icloud.com/shortcuts/499be50ac60e48f08252d33fb0908b0c):
 
 ![iOS Shortcut](assets/shortcut.png)
 
-### Asking when unsure (optional)
-
-To have Siri ask "Which one did you mean?" when the title is ambiguous (e.g. two shows called *Dark Matter*), extend the request Shortcut:
-
-1. In **Get Contents of URL** (`/api/request`), add a JSON field `confirmIfUnsure` of type **Boolean** set to **true**.
-2. **Get Dictionary Value** `options` in *Contents of URL*.
-3. **If** *Dictionary Value* **has any value**:
-   - **Choose from List** *Dictionary Value* (prompt: "Which one did you mean?")
-   - **Get Contents of URL** `POST .../api/confirm`, JSON field `choice` = *Chosen Item*
-   - **Get Dictionary Value** `message` → **Speak**
-4. **Otherwise:** **Get Dictionary Value** `message` in the first *Contents of URL* → **Speak**.
-
-When the match is certain, the request goes through immediately, as before.
-
 ### Delete Shortcut
 
-The delete Shortcut is identical to the request one with two changes:
+Use the simple version:
 
-1. Change the question to `"What do you want to delete?"`
-2. Change the URL from `.../api/request` to `.../api/delete`
+```
+Ask for Text  "What do you want to delete?"
+Get Contents of URL  https://your-seerri/api/delete
+    Method: POST
+    Headers: Content-Type = application/json
+    Request Body: JSON
+        prompt  (Text)  = Provided Input
+Get Value for "message" in Contents of URL
+Speak Dictionary Value
+```
