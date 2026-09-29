@@ -63,8 +63,8 @@ All matching and decision logic is handled by the application using real Seerr d
 
 ## API
 
-- `POST /api/request` — request media using natural language. Add `"confirmIfUnsure": true` to the body to get numbered options back (`needsConfirmation: true`, `options: {"1. Title (year kind)": token}`) instead of a guess when the match is ambiguous  
-- `POST /api/confirm` — `{"token": "..."}` requests the option chosen from `/api/request`'s `options`  
+- `POST /api/request` — request media using natural language. Add `"confirmIfUnsure": true` to the body to get a list of options back (`needsConfirmation: true`, `options: ["The Mummy (1999)", "The Mummy (2017)"]`) instead of a guess when the match is ambiguous  
+- `POST /api/confirm` — `{"choice": "The Mummy (1999)"}` requests the chosen option (valid for 15 minutes)  
 - `POST /api/delete` — remove media using natural language  
 - `GET /health` — simple health check (`200 OK`)
 - `GET /logs` — view recent application logs in your browser: [http://your-seerri:4000/logs](http://your-seerri:4000/logs)
@@ -197,8 +197,7 @@ To have Siri ask "Which one did you mean?" when the title is ambiguous (e.g. two
 2. **Get Dictionary Value** `options` in *Contents of URL*.
 3. **If** *Dictionary Value* **has any value**:
    - **Choose from List** *Dictionary Value* (prompt: "Which one did you mean?")
-   - **Get Dictionary Value** for *Chosen Item* in the `options` *Dictionary Value*
-   - **Get Contents of URL** `POST .../api/confirm`, JSON field `token` = that *Dictionary Value*
+   - **Get Contents of URL** `POST .../api/confirm`, JSON field `choice` = *Chosen Item*
    - **Get Dictionary Value** `message` → **Speak**
 4. **Otherwise:** **Get Dictionary Value** `message` in the first *Contents of URL* → **Speak**.
 

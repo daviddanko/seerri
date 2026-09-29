@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -180,18 +179,21 @@ func normalizeTitle(s string) string {
 	return strings.TrimPrefix(strings.Join(strings.Fields(b.String()), " "), "the ")
 }
 
-// label is what Siri reads out when asking which one: "Girls (2012 series)".
-func (r *SeerrSearchResult) label() string {
-	kind := "film"
-	date := r.ReleaseDate
+// label is what Siri reads out when asking which one: "Girls (2012)". withKind adds
+// "film"/"series" for lists that mix both: "Resident Evil (2022 series)".
+func (r *SeerrSearchResult) label(withKind bool) string {
+	date, kind := r.ReleaseDate, "film"
 	if r.MediaType == "tv" {
-		kind = "series"
-		date = r.FirstAirDate
+		date, kind = r.FirstAirDate, "series"
 	}
+	var parts []string
 	if len(date) >= 4 {
-		return fmt.Sprintf("%s (%s %s)", r.displayTitle(), date[:4], kind)
+		parts = append(parts, date[:4])
 	}
-	return fmt.Sprintf("%s (%s)", r.displayTitle(), kind)
+	if withKind || len(parts) == 0 {
+		parts = append(parts, kind)
+	}
+	return fmt.Sprintf("%s (%s)", r.displayTitle(), strings.Join(parts, " "))
 }
 
 // displayTitle returns the movie title or tv show name, whichever is set.
@@ -392,9 +394,9 @@ type RequestResponse struct {
 	SeerrID   int    `json:"seerrId,omitempty"`
 
 	// Set when confirmIfUnsure was requested and the match is a guess.
-	// Options maps "1. Title (year kind)" → token for /api/confirm.
-	NeedsConfirmation bool              `json:"needsConfirmation"`
-	Options           map[string]string `json:"options,omitempty"`
+	// Options are labels like "The Mummy (1999)"; send the chosen one to /api/confirm.
+	NeedsConfirmation bool     `json:"needsConfirmation"`
+	Options           []string `json:"options,omitempty"`
 }
 
 // retryInRe pulls the wait time out of Gemini's 429 message ("Please retry in 40.43s.").
@@ -622,25 +624,33 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if reqBody.ConfirmIfUnsure && candidates != nil {
-		options := map[string]string{}
+		mixed := false
+		for _, c := range candidates {
+			mixed = mixed || c.MediaType != candidates[0].MediaType
+		}
 		var labels []string
-		for i, c := range candidates {
-			label := fmt.Sprintf("%d. %s", i+1, c.label())
-			options[label] = encodeConfirmToken(confirmToken{
+		pending := map[string]pendingChoice{}
+		for _, c := range candidates {
+			label := c.label(mixed)
+			if _, dup := pending[label]; dup {
+				label = fmt.Sprintf("%s [%d]", label, c.ID)
+			}
+			pending[label] = pendingChoice{
 				Prompt:    reqBody.Prompt,
 				Intent:    intent,
 				MediaType: c.MediaType,
 				SeerrID:   c.ID,
 				Title:     c.displayTitle(),
-			})
+			}
 			labels = append(labels, label)
 		}
+		storePendingChoices(pending)
 		log.Printf("Not sure which one, asking: %s", strings.Join(labels, " | "))
 		log.Println("────────────────────────────────────────")
 		respondWithJSON(w, http.StatusOK, RequestResponse{
 			Message:           "Which one did you mean?",
 			NeedsConfirmation: true,
-			Options:           options,
+			Options:           labels,
 		})
 		return
 	}
@@ -648,20 +658,48 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	processRequest(w, reqBody.Prompt, intent, matched)
 }
 
-// confirmToken carries everything /api/confirm needs to finish a request the user
-// picked from the options, so the server stays stateless. It only encodes what the
-// caller could send to /api/request itself, so it doesn't need signing.
-type confirmToken struct {
-	Prompt    string      `json:"p"`
-	Intent    MediaIntent `json:"i"`
-	MediaType string      `json:"t"`
-	SeerrID   int         `json:"id"`
-	Title     string      `json:"n"`
+// pendingChoice is what /api/confirm needs to finish a request once the user has
+// picked an option. Kept server-side, keyed by the option label, so the Shortcut
+// only has to send back the text of the chosen item.
+type pendingChoice struct {
+	Prompt    string
+	Intent    MediaIntent
+	MediaType string
+	SeerrID   int
+	Title     string
+	expires   time.Time
 }
 
-func encodeConfirmToken(t confirmToken) string {
-	b, _ := json.Marshal(t)
-	return base64.RawURLEncoding.EncodeToString(b)
+var (
+	pendingMu      sync.Mutex
+	pendingChoices = map[string]pendingChoice{}
+)
+
+const pendingChoiceTTL = 15 * time.Minute
+
+func storePendingChoices(choices map[string]pendingChoice) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	now := time.Now()
+	for label, c := range pendingChoices {
+		if now.After(c.expires) {
+			delete(pendingChoices, label)
+		}
+	}
+	for label, c := range choices {
+		c.expires = now.Add(pendingChoiceTTL)
+		pendingChoices[label] = c
+	}
+}
+
+func takePendingChoice(label string) (pendingChoice, bool) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	c, ok := pendingChoices[label]
+	if !ok || time.Now().After(c.expires) {
+		return pendingChoice{}, false
+	}
+	return c, true
 }
 
 func handleConfirm(w http.ResponseWriter, r *http.Request) {
@@ -671,16 +709,17 @@ func handleConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var reqBody struct {
-		Token string `json:"token"`
+		Choice string `json:"choice"`
 	}
-	var t confirmToken
-	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil || reqBody.Token == "" {
-		respondWithError(w, "Token is required", http.StatusBadRequest)
+	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil || reqBody.Choice == "" {
+		respondWithError(w, "Choice is required", http.StatusBadRequest)
 		return
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(reqBody.Token))
-	if err != nil || json.Unmarshal(raw, &t) != nil || t.SeerrID == 0 || t.Title == "" {
-		respondWithError(w, "Invalid token", http.StatusBadRequest)
+	t, ok := takePendingChoice(strings.TrimSpace(reqBody.Choice))
+	if !ok {
+		log.Printf("Unknown or expired choice: %q", reqBody.Choice)
+		log.Println("────────────────────────────────────────")
+		respondWithError(w, "That choice has expired. Please ask again.", http.StatusNotFound)
 		return
 	}
 
