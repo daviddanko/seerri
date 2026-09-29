@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/generative-ai-go/genai"
 	"google.golang.org/api/option"
@@ -154,12 +156,42 @@ type MediaIntent struct {
 }
 
 type SeerrSearchResult struct {
-	ID          int        `json:"id"`
-	MediaType   string     `json:"mediaType"`
-	Title       string     `json:"title"` // movies
-	Name        string     `json:"name"`  // tv shows
-	ReleaseDate string     `json:"releaseDate"`
-	MediaInfo   *MediaInfo `json:"mediaInfo,omitempty"`
+	ID           int        `json:"id"`
+	MediaType    string     `json:"mediaType"`
+	Title        string     `json:"title"`        // movies
+	Name         string     `json:"name"`         // tv shows
+	ReleaseDate  string     `json:"releaseDate"`  // movies
+	FirstAirDate string     `json:"firstAirDate"` // tv shows
+	MediaInfo    *MediaInfo `json:"mediaInfo,omitempty"`
+}
+
+// normalizeTitle lowercases a title and drops punctuation and a leading "the", so
+// "The Dropout" matches "Dropout" and "Coyote vs. Acme" matches "coyote vs acme".
+func normalizeTitle(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+		case unicode.IsSpace(r) || r == '-' || r == ':':
+			b.WriteRune(' ')
+		}
+	}
+	return strings.TrimPrefix(strings.Join(strings.Fields(b.String()), " "), "the ")
+}
+
+// label is what Siri reads out when asking which one: "Girls (2012 series)".
+func (r *SeerrSearchResult) label() string {
+	kind := "film"
+	date := r.ReleaseDate
+	if r.MediaType == "tv" {
+		kind = "series"
+		date = r.FirstAirDate
+	}
+	if len(date) >= 4 {
+		return fmt.Sprintf("%s (%s %s)", r.displayTitle(), date[:4], kind)
+	}
+	return fmt.Sprintf("%s (%s)", r.displayTitle(), kind)
 }
 
 // displayTitle returns the movie title or tv show name, whichever is set.
@@ -330,6 +362,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/request", handleRequest)
+	mux.HandleFunc("/api/confirm", handleConfirm)
 	mux.HandleFunc("/api/delete", handleDelete)
 	mux.HandleFunc("/logs", handleLogs)
 	mux.HandleFunc("/logs/raw", handleLogsRaw)
@@ -357,6 +390,11 @@ type RequestResponse struct {
 	Seasons   any    `json:"seasons,omitempty"`
 	ProfileID int    `json:"profileId,omitempty"`
 	SeerrID   int    `json:"seerrId,omitempty"`
+
+	// Set when confirmIfUnsure was requested and the match is a guess.
+	// Options maps "1. Title (year kind)" → token for /api/confirm.
+	NeedsConfirmation bool              `json:"needsConfirmation"`
+	Options           map[string]string `json:"options,omitempty"`
 }
 
 // retryInRe pulls the wait time out of Gemini's 429 message ("Please retry in 40.43s.").
@@ -365,15 +403,11 @@ var retryInRe = regexp.MustCompile(`retry in ([\d.]+)s`)
 // resolveMedia extracts intent via LLM, searches Seerr, and returns the best match.
 // On failure it writes the error response and returns nil — callers should return immediately.
 //
-// ctx is the incoming request's context: if the client cancels (e.g. the Shortcut is
-// stopped after a misheard title), Gemini is aborted and nothing is sent to Seerr.
-func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSearchResult) {
+// When the pick is a guess (no exact title match, several exact matches, or a
+// movie/tv type correction), the ranked candidates are returned too, best guess first;
+// they are nil when the match is certain.
+func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSearchResult, []SeerrSearchResult) {
 	intent, err := extractMediaIntent(ctx, prompt)
-	if ctx.Err() != nil {
-		log.Println("Client cancelled — nothing was requested or deleted.")
-		log.Println("────────────────────────────────────────")
-		return MediaIntent{}, nil
-	}
 	if err != nil {
 		log.Printf("ERROR extractMediaIntent: %v", err)
 
@@ -400,7 +434,7 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 		log.Printf("Responded %d: %s", statusCode, errMsg)
 		log.Println("────────────────────────────────────────")
 		respondWithError(w, errMsg, statusCode)
-		return MediaIntent{}, nil
+		return MediaIntent{}, nil, nil
 	}
 
 	if intent.MediaType == "movie" {
@@ -418,17 +452,12 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 		log.Printf("ERROR searchSeerr: %v", err)
 		log.Println("────────────────────────────────────────")
 		respondWithError(w, "Failed to search Seerr", http.StatusInternalServerError)
-		return MediaIntent{}, nil
+		return MediaIntent{}, nil, nil
 	}
 	if len(searchResults) == 0 {
 		log.Println("────────────────────────────────────────")
 		respondWithError(w, "Media not found", http.StatusNotFound)
-		return MediaIntent{}, nil
-	}
-	if ctx.Err() != nil {
-		log.Println("Client cancelled — nothing was requested or deleted.")
-		log.Println("────────────────────────────────────────")
-		return MediaIntent{}, nil
+		return MediaIntent{}, nil, nil
 	}
 
 	for i := range searchResults {
@@ -453,7 +482,7 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 			}
 			if t.Year() == intent.Year {
 				log.Printf("Matched movie by year %d: ID=%d", intent.Year, r.ID)
-				return intent, r
+				return intent, r, nil
 			}
 		}
 	}
@@ -483,31 +512,81 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 		}
 		if latest != nil {
 			log.Printf("Selected latest movie by date: ID=%d", latest.ID)
-			return intent, latest
+			return intent, latest, nil
 		}
 	}
 
-	// Default: first result matching the media type.
+	// Exact title match among the top results beats popularity order: "Girls" should
+	// pick Girls, not Gilmore Girls. Limited to the top 5 so an obscure same-named
+	// title buried deep in the results can't win over what the user most likely meant.
+	want := normalizeTitle(intent.Title)
+	var exact []SeerrSearchResult
 	for i := range searchResults {
-		if searchResults[i].MediaType == intent.MediaType {
-			return intent, &searchResults[i]
+		if i >= 5 {
+			break
 		}
+		r := searchResults[i]
+		if r.MediaType == intent.MediaType && normalizeTitle(r.displayTitle()) == want {
+			exact = append(exact, r)
+		}
+	}
+	if len(exact) == 1 {
+		if exact[0].ID != firstOfType(searchResults, intent.MediaType).ID {
+			log.Printf("Matched exact title: ID=%d Title=%q", exact[0].ID, exact[0].displayTitle())
+		}
+		return intent, &exact[0], nil
+	}
+	if len(exact) > 1 {
+		return intent, &exact[0], capCandidates(exact)
+	}
+
+	// No exact title: first result of the right type is only a guess.
+	if r := firstOfType(searchResults, intent.MediaType); r != nil {
+		var sameType []SeerrSearchResult
+		for _, c := range searchResults {
+			if c.MediaType == intent.MediaType {
+				sameType = append(sameType, c)
+			}
+		}
+		return intent, r, capCandidates(sameType)
 	}
 
 	// LLM may have misclassified movie vs. tv. Fall back to the top
 	// search result (TMDB orders by relevance) and correct the type.
-	for i := range searchResults {
-		r := &searchResults[i]
-		if r.MediaType == "movie" || r.MediaType == "tv" {
-			debugf("No %s match; falling back to top result: ID=%d MediaType=%s Title=%q", intent.MediaType, r.ID, r.MediaType, r.displayTitle())
-			intent.MediaType = r.MediaType
-			return intent, r
+	var media []SeerrSearchResult
+	for _, c := range searchResults {
+		if c.MediaType == "movie" || c.MediaType == "tv" {
+			media = append(media, c)
 		}
+	}
+	if len(media) > 0 {
+		r := &media[0]
+		debugf("No %s match; falling back to top result: ID=%d MediaType=%s Title=%q", intent.MediaType, r.ID, r.MediaType, r.displayTitle())
+		intent.MediaType = r.MediaType
+		return intent, r, capCandidates(media)
 	}
 
 	log.Println("────────────────────────────────────────")
 	respondWithError(w, "Sorry, I couldn't find that media.", http.StatusNotFound)
-	return MediaIntent{}, nil
+	return MediaIntent{}, nil, nil
+}
+
+// firstOfType returns the first search result of the given media type, or nil.
+func firstOfType(results []SeerrSearchResult, mediaType string) *SeerrSearchResult {
+	for i := range results {
+		if results[i].MediaType == mediaType {
+			return &results[i]
+		}
+	}
+	return nil
+}
+
+// capCandidates keeps the confirmation list short enough for Siri to read out.
+func capCandidates(c []SeerrSearchResult) []SeerrSearchResult {
+	if len(c) > 4 {
+		return c[:4]
+	}
+	return c
 }
 
 // isDeleteLastRequest detects "last request" / "latest request" prompts.
@@ -524,6 +603,9 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	var reqBody struct {
 		Prompt string `json:"prompt"`
+		// ConfirmIfUnsure: when the match is a guess, return numbered options instead
+		// of requesting; the client then calls /api/confirm with the chosen token.
+		ConfirmIfUnsure bool `json:"confirmIfUnsure"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil || reqBody.Prompt == "" {
 		respondWithError(w, "Prompt is required", http.StatusBadRequest)
@@ -532,13 +614,111 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Received prompt: %q", reqBody.Prompt)
 
-	intent, matched := resolveMedia(r.Context(), w, reqBody.Prompt)
+	// Detached from the client: Siri drops the connection after ~11s even though the
+	// request should still go through (getting it into Seerr matters more than the reply).
+	intent, matched, candidates := resolveMedia(context.WithoutCancel(r.Context()), w, reqBody.Prompt)
 	if matched == nil {
 		return
 	}
 
+	if reqBody.ConfirmIfUnsure && candidates != nil {
+		options := map[string]string{}
+		var labels []string
+		for i, c := range candidates {
+			label := fmt.Sprintf("%d. %s", i+1, c.label())
+			options[label] = encodeConfirmToken(confirmToken{
+				Prompt:    reqBody.Prompt,
+				Intent:    intent,
+				MediaType: c.MediaType,
+				SeerrID:   c.ID,
+				Title:     c.displayTitle(),
+			})
+			labels = append(labels, label)
+		}
+		log.Printf("Not sure which one, asking: %s", strings.Join(labels, " | "))
+		log.Println("────────────────────────────────────────")
+		respondWithJSON(w, http.StatusOK, RequestResponse{
+			Message:           "Which one did you mean?",
+			NeedsConfirmation: true,
+			Options:           options,
+		})
+		return
+	}
+
+	processRequest(w, reqBody.Prompt, intent, matched)
+}
+
+// confirmToken carries everything /api/confirm needs to finish a request the user
+// picked from the options, so the server stays stateless. It only encodes what the
+// caller could send to /api/request itself, so it doesn't need signing.
+type confirmToken struct {
+	Prompt    string      `json:"p"`
+	Intent    MediaIntent `json:"i"`
+	MediaType string      `json:"t"`
+	SeerrID   int         `json:"id"`
+	Title     string      `json:"n"`
+}
+
+func encodeConfirmToken(t confirmToken) string {
+	b, _ := json.Marshal(t)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func handleConfirm(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondWithError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var reqBody struct {
+		Token string `json:"token"`
+	}
+	var t confirmToken
+	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil || reqBody.Token == "" {
+		respondWithError(w, "Token is required", http.StatusBadRequest)
+		return
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(reqBody.Token))
+	if err != nil || json.Unmarshal(raw, &t) != nil || t.SeerrID == 0 || t.Title == "" {
+		respondWithError(w, "Invalid token", http.StatusBadRequest)
+		return
+	}
+
+	log.Printf("Confirmed: %q → %s [%s] ID=%d", t.Prompt, t.Title, t.MediaType, t.SeerrID)
+
+	// Re-search to get the current media status (already requested/available).
+	results, err := searchSeerr(t.Title)
+	if err != nil {
+		log.Printf("ERROR searchSeerr: %v", err)
+		log.Println("────────────────────────────────────────")
+		respondWithError(w, "Failed to search Seerr", http.StatusInternalServerError)
+		return
+	}
+	var matched *SeerrSearchResult
+	for i := range results {
+		if results[i].ID == t.SeerrID && results[i].MediaType == t.MediaType {
+			matched = &results[i]
+			break
+		}
+	}
+	if matched == nil {
+		log.Printf("Confirmed media ID=%d not found when searching %q", t.SeerrID, t.Title)
+		log.Println("────────────────────────────────────────")
+		respondWithError(w, "Sorry, I couldn't find that media anymore.", http.StatusNotFound)
+		return
+	}
+
+	intent := t.Intent
+	intent.Title = t.Title
+	intent.MediaType = t.MediaType
+	processRequest(w, t.Prompt, intent, matched)
+}
+
+// processRequest applies season overrides and status checks, then requests the
+// matched media in Seerr and writes the response.
+func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, matched *SeerrSearchResult) {
 	// Pad with spaces for whole-word matching.
-	promptLower := " " + strings.ToLower(reqBody.Prompt) + " "
+	promptLower := " " + strings.ToLower(prompt) + " "
 
 	// Memoized TV detail lookup — several checks below need per-season
 	// status but should only hit Seerr once per request.
@@ -743,7 +923,9 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Normal delete flow — resolve via LLM.
-	intent, matched := resolveMedia(r.Context(), w, reqBody.Prompt)
+	// Detached from the client: Siri can drop the connection while Gemini is still
+	// working, and the delete should still finish.
+	intent, matched, _ := resolveMedia(context.WithoutCancel(r.Context()), w, reqBody.Prompt)
 	if matched == nil {
 		return
 	}

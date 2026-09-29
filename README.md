@@ -63,7 +63,8 @@ All matching and decision logic is handled by the application using real Seerr d
 
 ## API
 
-- `POST /api/request` — request media using natural language  
+- `POST /api/request` — request media using natural language. Add `"confirmIfUnsure": true` to the body to get numbered options back (`needsConfirmation: true`, `options: {"1. Title (year kind)": token}`) instead of a guess when the match is ambiguous  
+- `POST /api/confirm` — `{"token": "..."}` requests the option chosen from `/api/request`'s `options`  
 - `POST /api/delete` — remove media using natural language  
 - `GET /health` — simple health check (`200 OK`)
 - `GET /logs` — view recent application logs in your browser: [http://your-seerri:4000/logs](http://your-seerri:4000/logs)
@@ -187,6 +188,21 @@ curl "https://generativelanguage.googleapis.com/v1beta/models" \
 Available on the following [link](https://www.icloud.com/shortcuts/499be50ac60e48f08252d33fb0908b0c).
 
 ![iOS Shortcut](assets/shortcut.png)
+
+### Asking when unsure (optional)
+
+To have Siri ask "Which one did you mean?" when the title is ambiguous (e.g. two shows called *Dark Matter*), extend the request Shortcut:
+
+1. In **Get Contents of URL** (`/api/request`), add a JSON field `confirmIfUnsure` of type **Boolean** set to **true**.
+2. **Get Dictionary Value** `options` in *Contents of URL*.
+3. **If** *Dictionary Value* **has any value**:
+   - **Choose from List** *Dictionary Value* (prompt: "Which one did you mean?")
+   - **Get Dictionary Value** for *Chosen Item* in the `options` *Dictionary Value*
+   - **Get Contents of URL** `POST .../api/confirm`, JSON field `token` = that *Dictionary Value*
+   - **Get Dictionary Value** `message` → **Speak**
+4. **Otherwise:** **Get Dictionary Value** `message` in the first *Contents of URL* → **Speak**.
+
+When the match is certain, the request goes through immediately, as before.
 
 ### Delete Shortcut
 
