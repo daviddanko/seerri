@@ -9,9 +9,11 @@ import (
 	"html"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,8 +59,19 @@ type apiKeyTransport struct {
 func (t *apiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	req.Header.Set("x-goog-api-key", t.key)
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
+	// The SDK silently retries 503s with ~1s backoff, and every retry counts against the
+	// free-tier RPM quota — one prompt during a Gemini outage burned through 5 RPM and got
+	// a 429. Returning a plain transport error (not a googleapi.Error) stops the SDK from
+	// retrying, so extractMediaIntent decides how many attempts to make.
+	if err == nil && resp.StatusCode == http.StatusServiceUnavailable {
+		resp.Body.Close()
+		return nil, errGeminiUnavailable
+	}
+	return resp, err
 }
+
+var errGeminiUnavailable = errors.New("gemini returned 503 Service Unavailable")
 
 // Cached at startup so they are not recomputed on every request.
 var systemPrompt string
@@ -332,6 +345,9 @@ type RequestResponse struct {
 	SeerrID   int    `json:"seerrId,omitempty"`
 }
 
+// retryInRe pulls the wait time out of Gemini's 429 message ("Please retry in 40.43s.").
+var retryInRe = regexp.MustCompile(`retry in ([\d.]+)s`)
+
 // resolveMedia extracts intent via LLM, searches Seerr, and returns the best match.
 // On failure it writes the error response and returns nil — callers should return immediately.
 func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSearchResult) {
@@ -343,6 +359,15 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 		statusCode := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "quota") {
 			errMsg = "Gemini rate limit exceeded."
+			if m := retryInRe.FindStringSubmatch(err.Error()); m != nil {
+				if secs, perr := strconv.ParseFloat(m[1], 64); perr == nil {
+					errMsg = fmt.Sprintf("Gemini rate limit exceeded. Try again in %ds.", int(math.Ceil(secs)))
+				}
+			}
+			statusCode = http.StatusTooManyRequests
+		} else if errors.Is(err, errGeminiUnavailable) {
+			errMsg = "Gemini is overloaded right now. Please try again in a minute."
+			statusCode = http.StatusServiceUnavailable
 		} else if strings.Contains(err.Error(), "deadline exceeded") {
 			errMsg = "Gemini took too long to respond. Please try again."
 		} else if strings.Contains(err.Error(), "missing required fields") {
@@ -1039,8 +1064,13 @@ func verifyGeminiModel(apiKey, modelName string) {
 
 func extractMediaIntent(prompt string) (MediaIntent, error) {
 	intent, err := extractMediaIntentOnce(prompt)
-	if err != nil && errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		log.Printf("extractMediaIntent timed out, retrying once: %v", err)
+		intent, err = extractMediaIntentOnce(prompt)
+	case errors.Is(err, errGeminiUnavailable):
+		log.Printf("Gemini unavailable (503), retrying once in 2s")
+		time.Sleep(2 * time.Second)
 		intent, err = extractMediaIntentOnce(prompt)
 	}
 	return intent, err
