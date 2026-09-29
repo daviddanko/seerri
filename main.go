@@ -459,6 +459,8 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 
 	if intent.Actor != "" {
 		if r, candidates := matchByActor(intent); r != nil {
+			// Reply with the matched title, not the misheard one.
+			intent.Title = r.displayTitle()
 			return intent, r, candidates
 		}
 	}
