@@ -205,9 +205,11 @@ func (r *SeerrSearchResult) displayTitle() string {
 }
 
 type MediaInfo struct {
-	ID      int            `json:"id"`
-	Status  int            `json:"status"`
-	Seasons []SeasonStatus `json:"seasons,omitempty"`
+	ID                int            `json:"id"`
+	Status            int            `json:"status"`
+	Seasons           []SeasonStatus `json:"seasons,omitempty"`
+	ServiceID         int            `json:"serviceId"`         // Sonarr/Radarr server in Seerr's settings
+	ExternalServiceID int            `json:"externalServiceId"` // series/movie ID in Sonarr/Radarr
 }
 
 type SeasonStatus struct {
@@ -939,7 +941,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 
 	// "Delete last request" / "delete latest request" — queries Seerr directly, no LLM needed.
 	if isDeleteLastRequest(promptLower) {
-		title, mediaType, seerrMediaID, mediaStatus, err := fetchLatestSeerrRequest()
+		last, err := fetchLatestSeerrRequest()
 		if err != nil {
 			log.Printf("ERROR fetchLatestSeerrRequest: %v", err)
 			log.Println("────────────────────────────────────────")
@@ -947,13 +949,40 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		log.Printf("Latest request: title=%q mediaType=%s seerrMediaID=%d status=%d", title, mediaType, seerrMediaID, mediaStatus)
+		log.Printf("Latest request: id=%d title=%q mediaType=%s seerrMediaID=%d status=%d seasons=%v",
+			last.RequestID, last.Title, last.MediaType, last.MediaID, last.MediaStatus, last.Seasons)
 
-		intent := MediaIntent{Title: title, MediaType: mediaType}
+		// A TV request for some seasons of a show that has other seasons too must only
+		// remove those seasons — the whole-media delete below would wipe the entire series.
+		if last.MediaType == "tv" && len(last.Seasons) > 0 {
+			_, others, err := seasonsInUse(last.TmdbID, last.Seasons)
+			if err != nil {
+				log.Printf("ERROR checking other seasons of %q: %v", last.Title, err)
+				log.Println("────────────────────────────────────────")
+				respondWithError(w, fmt.Sprintf("Couldn't check which seasons of %s you have, so nothing was deleted.", last.Title), http.StatusBadGateway)
+				return
+			}
+			if len(others) > 0 {
+				log.Printf("Other seasons %v of %q are kept; removing only %v", others, last.Title, last.Seasons)
+				executeSeasonDelete(w, seasonDeleteTarget{
+					Title:       last.Title,
+					MediaID:     last.MediaID,
+					MediaStatus: last.MediaStatus,
+					TmdbID:      last.TmdbID,
+					Seasons:     last.Seasons,
+					ServiceID:   last.ServiceID,
+					ExternalID:  last.ExternalID,
+					RequestIDs:  []int{last.RequestID},
+				})
+				return
+			}
+		}
+
+		intent := MediaIntent{Title: last.Title, MediaType: last.MediaType}
 		matched := &SeerrSearchResult{
 			MediaInfo: &MediaInfo{
-				ID:     seerrMediaID,
-				Status: mediaStatus,
+				ID:     last.MediaID,
+				Status: last.MediaStatus,
 			},
 		}
 
@@ -979,6 +1008,65 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 			SeerrID:   matched.ID,
 		})
 		return
+	}
+
+	// "Remove Girls season 3" — only touch the named seasons, unless they are all the
+	// seasons in use, in which case removing the whole show is the same thing.
+	if intent.MediaType == "tv" {
+		if seasons, ok := toIntSlice(intent.Seasons); ok {
+			title := matched.displayTitle()
+			targeted, others, err := seasonsInUse(matched.ID, seasons)
+			if err != nil {
+				log.Printf("ERROR checking seasons of %q: %v", title, err)
+				log.Println("────────────────────────────────────────")
+				respondWithError(w, fmt.Sprintf("Couldn't check which seasons of %s you have, so nothing was deleted.", title), http.StatusBadGateway)
+				return
+			}
+			if len(targeted) == 0 {
+				msg := fmt.Sprintf("You don't have %s of %s.", formatSeasons(seasons), title)
+				log.Println(msg)
+				log.Println("────────────────────────────────────────")
+				respondWithJSON(w, http.StatusOK, DeleteResponse{Message: msg, Title: title, MediaType: "tv", SeerrID: matched.ID})
+				return
+			}
+			if len(others) > 0 {
+				requests, err := seerrRequestSeasons(matched.MediaInfo.ID)
+				if err != nil {
+					log.Printf("ERROR listing requests for %q: %v", title, err)
+					log.Println("────────────────────────────────────────")
+					respondWithError(w, fmt.Sprintf("Couldn't look up the requests for %s, so nothing was deleted.", title), http.StatusBadGateway)
+					return
+				}
+				want := map[int]bool{}
+				for _, n := range targeted {
+					want[n] = true
+				}
+				var requestIDs []int
+				for id, rs := range requests {
+					within := len(rs) > 0
+					for _, n := range rs {
+						within = within && want[n]
+					}
+					if within {
+						requestIDs = append(requestIDs, id)
+					} else {
+						debugf("Keeping Seerr request %d (seasons %v)", id, rs)
+					}
+				}
+				log.Printf("Other seasons %v of %q are kept; removing only %v (requests %v)", others, title, targeted, requestIDs)
+				executeSeasonDelete(w, seasonDeleteTarget{
+					Title:       title,
+					MediaID:     matched.MediaInfo.ID,
+					MediaStatus: matched.MediaInfo.Status,
+					TmdbID:      matched.ID,
+					Seasons:     targeted,
+					ServiceID:   matched.MediaInfo.ServiceID,
+					ExternalID:  matched.MediaInfo.ExternalServiceID,
+					RequestIDs:  requestIDs,
+				})
+				return
+			}
+		}
 	}
 
 	executeDelete(w, intent, matched)
@@ -1031,9 +1119,319 @@ func executeDelete(w http.ResponseWriter, intent MediaIntent, matched *SeerrSear
 	})
 }
 
-// fetchLatestSeerrRequest returns the most recent Seerr request (title, type, ID, status).
+// latestRequest is the most recent Seerr request, as needed by "delete last request".
+type latestRequest struct {
+	RequestID   int
+	Title       string
+	MediaType   string
+	MediaID     int // Seerr's own media ID
+	MediaStatus int
+	TmdbID      int
+	Seasons     []int // seasons in this request (tv only)
+	ServiceID   int   // Sonarr/Radarr server ID in Seerr's settings
+	ExternalID  int   // series/movie ID in Sonarr/Radarr (0 until pushed)
+}
+
+// seasonDeleteTarget is a TV show plus the seasons to remove from it.
+type seasonDeleteTarget struct {
+	Title       string
+	MediaID     int // Seerr's own media ID
+	MediaStatus int
+	TmdbID      int
+	Seasons     []int
+	ServiceID   int   // Sonarr server in Seerr's settings
+	ExternalID  int   // series ID in Sonarr (0 until pushed)
+	RequestIDs  []int // Seerr requests to delete (only ones fully within Seasons)
+}
+
+// seasonsInUse splits the show's requested/available seasons into the ones being
+// deleted and the others, which a season delete must leave alone.
+func seasonsInUse(tmdbID int, target []int) (targeted, others []int, err error) {
+	_, seasons, err := fetchTVDetail(tmdbID)
+	if err != nil {
+		return nil, nil, err
+	}
+	want := map[int]bool{}
+	for _, n := range target {
+		want[n] = true
+	}
+	for _, s := range seasons {
+		// 1 = unknown (never requested), 7 = deleted
+		if s.Status == 1 || s.Status == 7 {
+			continue
+		}
+		if want[s.SeasonNumber] {
+			targeted = append(targeted, s.SeasonNumber)
+		} else {
+			others = append(others, s.SeasonNumber)
+		}
+	}
+	return targeted, others, nil
+}
+
+// executeSeasonDelete removes only the target seasons: unmonitors them in Sonarr,
+// drops their queued downloads and episode files, then deletes the Seerr requests
+// that only covered those seasons. Seerr's API can only delete a whole series, so
+// this talks to Sonarr directly, using the address and API key from Seerr's own
+// Sonarr settings.
+func executeSeasonDelete(w http.ResponseWriter, t seasonDeleteTarget) {
+	seasonsLabel := formatSeasons(t.Seasons)
+	var problems []string
+
+	if t.ExternalID == 0 && t.MediaStatus >= 3 {
+		// Pushed to Sonarr, but Seerr didn't say which series — stop before touching anything.
+		log.Printf("ERROR season delete for %q: Seerr has no Sonarr series ID (status=%d)", t.Title, t.MediaStatus)
+		log.Println("────────────────────────────────────────")
+		respondWithError(w, fmt.Sprintf("Couldn't find %s in Sonarr, so nothing was deleted.", t.Title), http.StatusBadGateway)
+		return
+	}
+
+	if t.ExternalID == 0 {
+		log.Printf("Not yet in Sonarr (status=%d), only removing the Seerr request", t.MediaStatus)
+	} else if sonarr, err := sonarrForService(t.ServiceID); err != nil {
+		problems = append(problems, fmt.Sprintf("Sonarr settings: %v", err))
+	} else {
+		if err := sonarr.removeSeasons(t.ExternalID, t.Seasons); err != nil {
+			problems = append(problems, fmt.Sprintf("Sonarr: %v", err))
+		}
+	}
+
+	for _, id := range t.RequestIDs {
+		if err := deleteSeerrRequest(id); err != nil {
+			problems = append(problems, fmt.Sprintf("Seerr request %d: %v", id, err))
+		}
+	}
+
+	if len(problems) > 0 {
+		log.Printf("ERROR season delete for %q %s: %s", t.Title, seasonsLabel, strings.Join(problems, "; "))
+		log.Println("────────────────────────────────────────")
+		respondWithError(w, fmt.Sprintf("Couldn't fully delete %s %s — check the logs.", t.Title, seasonsLabel), http.StatusBadGateway)
+		return
+	}
+
+	message := fmt.Sprintf("%s %s deleted successfully.", t.Title, seasonsLabel)
+	log.Println(message)
+	log.Println("────────────────────────────────────────")
+	respondWithJSON(w, http.StatusOK, DeleteResponse{
+		Message:   message,
+		Title:     t.Title,
+		MediaType: "tv",
+		SeerrID:   t.MediaID,
+	})
+}
+
+// seerrRequestSeasons lists the Seerr requests for a media entry with their seasons.
+func seerrRequestSeasons(seerrMediaID int) (map[int][]int, error) {
+	listURL := fmt.Sprintf("%s/api/v1/request?take=1000&sort=added&filter=all", cfg.SeerrURL)
+	req, _ := http.NewRequest(http.MethodGet, listURL, nil)
+	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Seerr request list returned status %d", resp.StatusCode)
+	}
+
+	var result struct {
+		Results []struct {
+			ID    int `json:"id"`
+			Media struct {
+				ID int `json:"id"`
+			} `json:"media"`
+			Seasons []struct {
+				SeasonNumber int `json:"seasonNumber"`
+			} `json:"seasons"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode requests: %w", err)
+	}
+	out := map[int][]int{}
+	for _, r := range result.Results {
+		if r.Media.ID != seerrMediaID {
+			continue
+		}
+		out[r.ID] = []int{}
+		for _, s := range r.Seasons {
+			out[r.ID] = append(out[r.ID], s.SeasonNumber)
+		}
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// Sonarr (direct) — only for deleting individual seasons
+// ---------------------------------------------------------------------------
+
+type sonarrClient struct {
+	baseURL string
+	apiKey  string
+}
+
+// sonarrForService reads Sonarr's address and API key from Seerr's settings,
+// picking the server Seerr used for this media (or the default non-4K one).
+func sonarrForService(serviceID int) (*sonarrClient, error) {
+	req, _ := http.NewRequest(http.MethodGet, cfg.SeerrURL+"/api/v1/settings/sonarr", nil)
+	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Seerr returned status %d", resp.StatusCode)
+	}
+
+	var servers []struct {
+		ID        int    `json:"id"`
+		Hostname  string `json:"hostname"`
+		Port      int    `json:"port"`
+		APIKey    string `json:"apiKey"`
+		UseSSL    bool   `json:"useSsl"`
+		BaseURL   string `json:"baseUrl"`
+		Is4k      bool   `json:"is4k"`
+		IsDefault bool   `json:"isDefault"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&servers); err != nil {
+		return nil, fmt.Errorf("failed to decode Sonarr settings: %w", err)
+	}
+
+	pick := -1
+	for i, s := range servers {
+		if s.ID == serviceID {
+			pick = i
+			break
+		}
+		if pick == -1 && s.IsDefault && !s.Is4k {
+			pick = i
+		}
+	}
+	if pick == -1 && len(servers) > 0 {
+		pick = 0
+	}
+	if pick == -1 {
+		return nil, errors.New("no Sonarr server configured in Seerr")
+	}
+
+	s := servers[pick]
+	scheme := "http"
+	if s.UseSSL {
+		scheme = "https"
+	}
+	base := fmt.Sprintf("%s://%s:%d%s", scheme, s.Hostname, s.Port, strings.TrimSuffix(s.BaseURL, "/"))
+	debugf("Using Sonarr at %s", base)
+	return &sonarrClient{baseURL: base, apiKey: s.APIKey}, nil
+}
+
+func (c *sonarrClient) do(method, path string, body any, out any) error {
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, c.baseURL+path, rdr)
+	req.Header.Set("X-Api-Key", c.apiKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("%s %s returned status %d", method, path, resp.StatusCode)
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+// removeSeasons unmonitors the given seasons (so nothing new is grabbed), removes
+// their queued downloads and deletes their episode files.
+func (c *sonarrClient) removeSeasons(seriesID int, seasons []int) error {
+	want := map[int]bool{}
+	for _, n := range seasons {
+		want[n] = true
+	}
+
+	// 1. Unmonitor. The series is sent back as-is, with only the season flags changed,
+	// so no other field gets reset.
+	var series map[string]any
+	if err := c.do(http.MethodGet, fmt.Sprintf("/api/v3/series/%d", seriesID), nil, &series); err != nil {
+		return err
+	}
+	if list, ok := series["seasons"].([]any); ok {
+		for _, item := range list {
+			if season, ok := item.(map[string]any); ok {
+				if n, ok := season["seasonNumber"].(float64); ok && want[int(n)] {
+					season["monitored"] = false
+				}
+			}
+		}
+	}
+	if err := c.do(http.MethodPut, fmt.Sprintf("/api/v3/series/%d", seriesID), series, nil); err != nil {
+		return err
+	}
+	log.Printf("Sonarr: unmonitored %s of series %d", formatSeasons(seasons), seriesID)
+
+	// 2. Drop queued/in-progress downloads for those seasons.
+	var queue []struct {
+		ID           int `json:"id"`
+		SeasonNumber int `json:"seasonNumber"`
+		Episode      *struct {
+			SeasonNumber int `json:"seasonNumber"`
+		} `json:"episode"`
+	}
+	if err := c.do(http.MethodGet, fmt.Sprintf("/api/v3/queue/details?seriesId=%d&includeEpisode=true", seriesID), nil, &queue); err != nil {
+		log.Printf("WARNING: Sonarr queue lookup failed: %v", err)
+	}
+	for _, q := range queue {
+		n := q.SeasonNumber
+		if q.Episode != nil {
+			n = q.Episode.SeasonNumber
+		}
+		if !want[n] {
+			continue
+		}
+		if err := c.do(http.MethodDelete, fmt.Sprintf("/api/v3/queue/%d?removeFromClient=true&blocklist=false", q.ID), nil, nil); err != nil {
+			log.Printf("WARNING: removing queue item %d failed: %v", q.ID, err)
+		} else {
+			log.Printf("Sonarr: removed queued download %d (season %d)", q.ID, n)
+		}
+	}
+
+	// 3. Delete episode files of those seasons.
+	var files []struct {
+		ID           int `json:"id"`
+		SeasonNumber int `json:"seasonNumber"`
+	}
+	if err := c.do(http.MethodGet, fmt.Sprintf("/api/v3/episodefile?seriesId=%d", seriesID), nil, &files); err != nil {
+		return err
+	}
+	deleted := 0
+	for _, f := range files {
+		if !want[f.SeasonNumber] {
+			continue
+		}
+		if err := c.do(http.MethodDelete, fmt.Sprintf("/api/v3/episodefile/%d", f.ID), nil, nil); err != nil {
+			return err
+		}
+		deleted++
+	}
+	log.Printf("Sonarr: deleted %d episode file(s) from %s", deleted, formatSeasons(seasons))
+	return nil
+}
+
+// fetchLatestSeerrRequest returns the most recent Seerr request.
 // Used by "delete last request" to skip the LLM entirely.
-func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int, mediaStatus int, err error) {
+func fetchLatestSeerrRequest() (latestRequest, error) {
 	reqURL := fmt.Sprintf("%s/api/v1/request?take=1&sort=added&sortDirection=desc&filter=all", cfg.SeerrURL)
 	if cfg.SeerrLastRequestDeleteUserID > 0 {
 		reqURL += fmt.Sprintf("&requestedBy=%d", cfg.SeerrLastRequestDeleteUserID)
@@ -1043,12 +1441,12 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", "", 0, 0, err
+		return latestRequest{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", 0, 0, fmt.Errorf("Seerr request list returned status %d", resp.StatusCode)
+		return latestRequest{}, fmt.Errorf("Seerr request list returned status %d", resp.StatusCode)
 	}
 
 	var result struct {
@@ -1058,36 +1456,51 @@ func fetchLatestSeerrRequest() (title string, mediaType string, seerrMediaID int
 		Results []struct {
 			ID    int `json:"id"`
 			Media struct {
-				ID        int    `json:"id"`
-				MediaType string `json:"mediaType"`
-				TmdbID    int    `json:"tmdbId"`
-				Status    int    `json:"status"`
+				ID                int    `json:"id"`
+				MediaType         string `json:"mediaType"`
+				TmdbID            int    `json:"tmdbId"`
+				Status            int    `json:"status"`
+				ServiceID         int    `json:"serviceId"`
+				ExternalServiceID int    `json:"externalServiceId"`
 			} `json:"media"`
+			Seasons []struct {
+				SeasonNumber int `json:"seasonNumber"`
+			} `json:"seasons"`
 		} `json:"results"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", "", 0, 0, fmt.Errorf("failed to decode requests: %w", err)
+		return latestRequest{}, fmt.Errorf("failed to decode requests: %w", err)
 	}
 
 	log.Printf("Seerr request list: total=%d returned=%d", result.PageInfo.Results, len(result.Results))
 
 	if len(result.Results) == 0 {
-		return "", "", 0, 0, fmt.Errorf("no requests found in Seerr (total=%d)", result.PageInfo.Results)
+		return latestRequest{}, fmt.Errorf("no requests found in Seerr (total=%d)", result.PageInfo.Results)
 	}
 
 	latest := result.Results[0]
-	seerrMediaID = latest.Media.ID
-	mediaType = latest.Media.MediaType
-	mediaStatus = latest.Media.Status
-
-	// Look up the human-readable title from Seerr's movie/tv detail endpoint.
-	title, err = fetchMediaTitle(latest.Media.TmdbID, mediaType)
-	if err != nil {
-		log.Printf("WARNING: could not fetch title for tmdbID=%d: %v", latest.Media.TmdbID, err)
-		title = "Unknown"
+	lr := latestRequest{
+		RequestID:   latest.ID,
+		MediaType:   latest.Media.MediaType,
+		MediaID:     latest.Media.ID,
+		MediaStatus: latest.Media.Status,
+		TmdbID:      latest.Media.TmdbID,
+		ServiceID:   latest.Media.ServiceID,
+		ExternalID:  latest.Media.ExternalServiceID,
+	}
+	for _, s := range latest.Seasons {
+		lr.Seasons = append(lr.Seasons, s.SeasonNumber)
 	}
 
-	return title, mediaType, seerrMediaID, mediaStatus, nil
+	// Look up the human-readable title from Seerr's movie/tv detail endpoint.
+	title, err := fetchMediaTitle(lr.TmdbID, lr.MediaType)
+	if err != nil {
+		log.Printf("WARNING: could not fetch title for tmdbID=%d: %v", lr.TmdbID, err)
+		title = "Unknown"
+	}
+	lr.Title = title
+
+	return lr, nil
 }
 
 // fetchMediaTitle looks up the human-readable title for a TMDB ID via Seerr.
