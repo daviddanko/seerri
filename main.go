@@ -153,6 +153,7 @@ type MediaIntent struct {
 	MediaType string `json:"mediaType"`         // "movie" | "tv"
 	Seasons   any    `json:"seasons,omitempty"` // "all" | []int | nil
 	Year      int    `json:"year,omitempty"`    // optional, used to disambiguate movies
+	Actor     string `json:"actor,omitempty"`   // optional, searched by filmography so a misheard title still matches
 }
 
 type SeerrSearchResult struct {
@@ -442,14 +443,24 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 		return MediaIntent{}, nil, nil
 	}
 
+	actorLog := ""
+	if intent.Actor != "" {
+		actorLog = " Actor:" + intent.Actor
+	}
 	if intent.MediaType == "movie" {
 		if intent.Year > 0 {
-			log.Printf("Extracted: {Title:%s MediaType:%s Year:%d}", intent.Title, intent.MediaType, intent.Year)
+			log.Printf("Extracted: {Title:%s MediaType:%s Year:%d%s}", intent.Title, intent.MediaType, intent.Year, actorLog)
 		} else {
-			log.Printf("Extracted: {Title:%s MediaType:%s}", intent.Title, intent.MediaType)
+			log.Printf("Extracted: {Title:%s MediaType:%s%s}", intent.Title, intent.MediaType, actorLog)
 		}
 	} else {
-		log.Printf("Extracted: {Title:%s MediaType:%s Seasons:%v}", intent.Title, intent.MediaType, intent.Seasons)
+		log.Printf("Extracted: {Title:%s MediaType:%s Seasons:%v%s}", intent.Title, intent.MediaType, intent.Seasons, actorLog)
+	}
+
+	if intent.Actor != "" {
+		if r, candidates := matchByActor(intent); r != nil {
+			return intent, r, candidates
+		}
 	}
 
 	searchResults, err := searchSeerr(intent.Title)
@@ -574,6 +585,98 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 	log.Println("────────────────────────────────────────")
 	respondWithError(w, "Sorry, I couldn't find that media.", http.StatusNotFound)
 	return MediaIntent{}, nil, nil
+}
+
+// matchByActor looks for the title in the actor's filmography, so a misheard title
+// still lands: "Bigger with Tom Cruise" finds Digger. Returns nil to fall back to
+// the normal title search when the actor or a close enough title isn't found.
+func matchByActor(intent MediaIntent) (*SeerrSearchResult, []SeerrSearchResult) {
+	person, err := findPerson(intent.Actor)
+	if err != nil {
+		log.Printf("ERROR findPerson: %v", err)
+		return nil, nil
+	}
+	if person == nil {
+		log.Printf("Actor %q not found; searching by title", intent.Actor)
+		return nil, nil
+	}
+	credits, err := fetchPersonCredits(person.ID)
+	if err != nil {
+		log.Printf("ERROR fetchPersonCredits: %v", err)
+		return nil, nil
+	}
+
+	type scored struct {
+		r     SeerrSearchResult
+		score float64
+	}
+	want := normalizeTitle(intent.Title)
+	seen := map[int]bool{}
+	var best []scored
+	for _, c := range credits {
+		if c.MediaType != intent.MediaType || seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		if intent.Year > 0 {
+			date := c.ReleaseDate
+			if c.MediaType == "tv" {
+				date = c.FirstAirDate
+			}
+			if len(date) < 4 || date[:4] != strconv.Itoa(intent.Year) {
+				continue
+			}
+		}
+		if s := titleSimilarity(want, normalizeTitle(c.displayTitle())); s >= 0.6 {
+			best = append(best, scored{c, s})
+		}
+	}
+	if len(best) == 0 {
+		log.Printf("No title close to %q in %s's credits; searching by title", intent.Title, person.Name)
+		return nil, nil
+	}
+	sort.SliceStable(best, func(i, j int) bool { return best[i].score > best[j].score })
+
+	top := best[0]
+	log.Printf("Matched via %s's credits: %q (score %.2f)", person.Name, top.r.displayTitle(), top.score)
+	// A runner-up nearly as close (Top Gun vs. Top Gun: Maverick) means ask.
+	var candidates []SeerrSearchResult
+	if len(best) > 1 && best[1].score >= top.score-0.1 {
+		for _, b := range best {
+			if b.score >= top.score-0.1 {
+				candidates = append(candidates, b.r)
+			}
+		}
+		candidates = capCandidates(candidates)
+	}
+	return &top.r, candidates
+}
+
+// titleSimilarity is 1 minus the edit distance over the longer title's length:
+// "bigger" vs. "digger" is 0.83, identical titles are 1.
+func titleSimilarity(a, b string) float64 {
+	ra, rb := []rune(a), []rune(b)
+	longer := max(len(ra), len(rb))
+	if longer == 0 {
+		return 1
+	}
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur := make([]int, len(rb)+1)
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return 1 - float64(prev[len(rb)])/float64(longer)
 }
 
 // firstOfType returns the first search result of the given media type, or nil.
@@ -1690,6 +1793,8 @@ Examples:
 - "Avengers" → {"title":"The Avengers","mediaType":"movie"}
 - "Avengers from 2012" → {"title":"The Avengers","mediaType":"movie","year":2012}
 - "Obsession from this year" → {"title":"Obsession","mediaType":"movie","year":%d}
+- "Digger with Tom Cruise" → {"title":"Digger","mediaType":"movie","actor":"Tom Cruise"}
+- "The office with Steve Carell" → {"title":"The Office","mediaType":"tv","actor":"Steve Carell"}
 
 JSON only. Clean title. No filler words.`, currentYear, currentYear)
 }
@@ -1904,6 +2009,48 @@ func searchSeerr(title string) ([]SeerrSearchResult, error) {
 	}
 
 	return apiResponse.Results, nil
+}
+
+// findPerson returns the first person result for name, or nil if there is none.
+func findPerson(name string) (*SeerrSearchResult, error) {
+	results, err := searchSeerr(name)
+	if err != nil {
+		return nil, err
+	}
+	for i := range results {
+		if results[i].MediaType == "person" {
+			return &results[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// fetchPersonCredits returns the movies and shows a person acted in.
+func fetchPersonCredits(personID int) ([]SeerrSearchResult, error) {
+	creditsURL := fmt.Sprintf("%s/api/v1/person/%d/combined_credits", cfg.SeerrURL, personID)
+
+	req, _ := http.NewRequest(http.MethodGet, creditsURL, nil)
+	req.Header.Set("X-Api-Key", strings.TrimSpace(cfg.SeerrAPIKey))
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Seerr person credits returned status %d", resp.StatusCode)
+	}
+
+	var credits struct {
+		Cast []SeerrSearchResult `json:"cast"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&credits); err != nil {
+		return nil, fmt.Errorf("failed to decode person credits: %w", err)
+	}
+
+	debugf("Fetched person credits: id=%d cast=%d", personID, len(credits.Cast))
+	return credits.Cast, nil
 }
 
 // ---------------------------------------------------------------------------
