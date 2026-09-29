@@ -80,6 +80,7 @@ All matching and decision logic is handled by the application using real Seerr d
 | `RADARR_DEFAULT_PROFILE_ID` | Yes | — | Radarr quality profile ID to use for movies |
 | `SONARR_DEFAULT_PROFILE_ID` | Yes | — | Sonarr quality profile ID to use for TV shows |
 | `LLM_MODEL` | No | `gemini-2.5-flash` | Gemini model name, e.g. `gemini-3.5-flash` |
+| `LLM_FALLBACK_MODEL` | No | `gemini-2.5-flash-lite` | Model to use when `LLM_MODEL` times out, is overloaded (503) or rate-limited (429). It has its own free-tier quota. Set to `none` to disable |
 | `PORT` | No | `4000` | Port the server listens on |
 | `TZ` | No | `UTC` | Timezone for logs, e.g. `Europe/London` |
 | `SEERR_LAST_REQUEST_DELETE_USER_ID` | No | — | Seerr user ID — scopes "delete last request" to only your requests. Find yours at `GET /api/v1/auth/me` or in any request response under `requestedBy.id` |
