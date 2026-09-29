@@ -187,7 +187,7 @@ curl "https://generativelanguage.googleapis.com/v1beta/models" \
 
 ### Request Shortcut
 
-Build it in the Shortcuts app with these actions (replace the URL with your Seerri address):
+Get it from this [link](https://www.icloud.com/shortcuts/3153fea1db134b4c9d04d068690eff7d) and replace the URLs with your Seerri address, or build it in the Shortcuts app with these actions:
 
 ```
 Ask for Text  "What would you like to download?"
