@@ -1381,10 +1381,13 @@ func (c *sonarrClient) removeSeasons(seriesID int, seasons []int) error {
 	}
 	log.Printf("Sonarr: unmonitored %s of series %d", formatSeasons(seasons), seriesID)
 
-	// 2. Drop queued/in-progress downloads for those seasons.
+	// 2. Drop queued/in-progress downloads for those seasons. A season pack is one
+	// download listed once per episode; removing it once removes every entry, so
+	// each download is removed only once.
 	var queue []struct {
-		ID           int `json:"id"`
-		SeasonNumber int `json:"seasonNumber"`
+		ID           int    `json:"id"`
+		DownloadID   string `json:"downloadId"`
+		SeasonNumber int    `json:"seasonNumber"`
 		Episode      *struct {
 			SeasonNumber int `json:"seasonNumber"`
 		} `json:"episode"`
@@ -1392,19 +1395,22 @@ func (c *sonarrClient) removeSeasons(seriesID int, seasons []int) error {
 	if err := c.do(http.MethodGet, fmt.Sprintf("/api/v3/queue/details?seriesId=%d&includeEpisode=true", seriesID), nil, &queue); err != nil {
 		log.Printf("WARNING: Sonarr queue lookup failed: %v", err)
 	}
+	removedDownloads := map[string]bool{}
 	for _, q := range queue {
 		n := q.SeasonNumber
 		if q.Episode != nil {
 			n = q.Episode.SeasonNumber
 		}
-		if !want[n] {
+		if !want[n] || (q.DownloadID != "" && removedDownloads[q.DownloadID]) {
 			continue
 		}
-		if err := c.do(http.MethodDelete, fmt.Sprintf("/api/v3/queue/%d?removeFromClient=true&blocklist=false", q.ID), nil, nil); err != nil {
+		err := c.do(http.MethodDelete, fmt.Sprintf("/api/v3/queue/%d?removeFromClient=true&blocklist=false", q.ID), nil, nil)
+		if err != nil && !strings.Contains(err.Error(), "status 404") {
 			log.Printf("WARNING: removing queue item %d failed: %v", q.ID, err)
-		} else {
-			log.Printf("Sonarr: removed queued download %d (season %d)", q.ID, n)
+			continue
 		}
+		removedDownloads[q.DownloadID] = true
+		log.Printf("Sonarr: removed queued download %d (season %d)", q.ID, n)
 	}
 
 	// 3. Delete episode files of those seasons.
