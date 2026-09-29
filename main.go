@@ -257,7 +257,7 @@ func main() {
 		SeerrLastRequestDeleteUserID: getEnvInt("SEERR_LAST_REQUEST_DELETE_USER_ID", 0),
 		LogLevel:                     strings.ToLower(getEnv("LOG_LEVEL", "info")),
 	}
-	cfg.LLMFallbackModel = strings.TrimPrefix(getEnv("LLM_FALLBACK_MODEL", "gemini-2.5-flash-lite"), "models/")
+	cfg.LLMFallbackModel = strings.TrimPrefix(getEnv("LLM_FALLBACK_MODEL", "gemini-3.5-flash-lite"), "models/")
 	if strings.EqualFold(cfg.LLMFallbackModel, "none") || cfg.LLMFallbackModel == cfg.LLMModel {
 		cfg.LLMFallbackModel = ""
 	}
@@ -364,8 +364,16 @@ var retryInRe = regexp.MustCompile(`retry in ([\d.]+)s`)
 
 // resolveMedia extracts intent via LLM, searches Seerr, and returns the best match.
 // On failure it writes the error response and returns nil — callers should return immediately.
-func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSearchResult) {
-	intent, err := extractMediaIntent(prompt)
+//
+// ctx is the incoming request's context: if the client cancels (e.g. the Shortcut is
+// stopped after a misheard title), Gemini is aborted and nothing is sent to Seerr.
+func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSearchResult) {
+	intent, err := extractMediaIntent(ctx, prompt)
+	if ctx.Err() != nil {
+		log.Println("Client cancelled — nothing was requested or deleted.")
+		log.Println("────────────────────────────────────────")
+		return MediaIntent{}, nil
+	}
 	if err != nil {
 		log.Printf("ERROR extractMediaIntent: %v", err)
 
@@ -415,6 +423,11 @@ func resolveMedia(w http.ResponseWriter, prompt string) (MediaIntent, *SeerrSear
 	if len(searchResults) == 0 {
 		log.Println("────────────────────────────────────────")
 		respondWithError(w, "Media not found", http.StatusNotFound)
+		return MediaIntent{}, nil
+	}
+	if ctx.Err() != nil {
+		log.Println("Client cancelled — nothing was requested or deleted.")
+		log.Println("────────────────────────────────────────")
 		return MediaIntent{}, nil
 	}
 
@@ -519,7 +532,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Received prompt: %q", reqBody.Prompt)
 
-	intent, matched := resolveMedia(w, reqBody.Prompt)
+	intent, matched := resolveMedia(r.Context(), w, reqBody.Prompt)
 	if matched == nil {
 		return
 	}
@@ -730,7 +743,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Normal delete flow — resolve via LLM.
-	intent, matched := resolveMedia(w, reqBody.Prompt)
+	intent, matched := resolveMedia(r.Context(), w, reqBody.Prompt)
 	if matched == nil {
 		return
 	}
@@ -1081,14 +1094,16 @@ func verifyGeminiModel(apiKey, modelName string) {
 // is overloaded (503) or rate-limited (429), the second call goes to the fallback model,
 // which has separate capacity and its own free-tier quota. Without a fallback, a timeout
 // or 503 retries the primary once; a 429 is returned as-is since retrying can't succeed.
-func extractMediaIntent(prompt string) (MediaIntent, error) {
-	intent, err := extractMediaIntentOnce(cfg.LLMModel, prompt)
+func extractMediaIntent(ctx context.Context, prompt string) (MediaIntent, error) {
+	intent, err := extractMediaIntentOnce(ctx, cfg.LLMModel, prompt)
 	if err == nil {
 		return intent, nil
 	}
 
 	var reason string
 	switch {
+	case ctx.Err() != nil:
+		return intent, err
 	case errors.Is(err, context.DeadlineExceeded):
 		reason = "timed out"
 	case errors.Is(err, errGeminiUnavailable):
@@ -1101,22 +1116,26 @@ func extractMediaIntent(prompt string) (MediaIntent, error) {
 
 	if cfg.LLMFallbackModel != "" {
 		log.Printf("%s %s, falling back to %s", cfg.LLMModel, reason, cfg.LLMFallbackModel)
-		return extractMediaIntentOnce(cfg.LLMFallbackModel, prompt)
+		return extractMediaIntentOnce(ctx, cfg.LLMFallbackModel, prompt)
 	}
 	if isGeminiRateLimit(err) {
 		return intent, err
 	}
 	log.Printf("%s %s, retrying once in 2s", cfg.LLMModel, reason)
-	time.Sleep(2 * time.Second)
-	return extractMediaIntentOnce(cfg.LLMModel, prompt)
+	select {
+	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
+		return intent, ctx.Err()
+	}
+	return extractMediaIntentOnce(ctx, cfg.LLMModel, prompt)
 }
 
 func isGeminiRateLimit(err error) bool {
 	return strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "quota")
 }
 
-func extractMediaIntentOnce(modelName, prompt string) (MediaIntent, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func extractMediaIntentOnce(ctx context.Context, modelName, prompt string) (MediaIntent, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	model := geminiClient.GenerativeModel(modelName)
