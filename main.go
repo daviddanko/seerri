@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -955,7 +956,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 		// A TV request for some seasons of a show that has other seasons too must only
 		// remove those seasons — the whole-media delete below would wipe the entire series.
 		if last.MediaType == "tv" && len(last.Seasons) > 0 {
-			_, others, err := seasonsInUse(last.TmdbID, last.Seasons)
+			_, others, _, err := seasonsInUse(last.TmdbID, last.MediaID, last.Seasons)
 			if err != nil {
 				log.Printf("ERROR checking other seasons of %q: %v", last.Title, err)
 				log.Println("────────────────────────────────────────")
@@ -1015,7 +1016,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 	if intent.MediaType == "tv" {
 		if seasons, ok := toIntSlice(intent.Seasons); ok {
 			title := matched.displayTitle()
-			targeted, others, err := seasonsInUse(matched.ID, seasons)
+			targeted, others, requests, err := seasonsInUse(matched.ID, matched.MediaInfo.ID, seasons)
 			if err != nil {
 				log.Printf("ERROR checking seasons of %q: %v", title, err)
 				log.Println("────────────────────────────────────────")
@@ -1030,13 +1031,6 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if len(others) > 0 {
-				requests, err := seerrRequestSeasons(matched.MediaInfo.ID)
-				if err != nil {
-					log.Printf("ERROR listing requests for %q: %v", title, err)
-					log.Println("────────────────────────────────────────")
-					respondWithError(w, fmt.Sprintf("Couldn't look up the requests for %s, so nothing was deleted.", title), http.StatusBadGateway)
-					return
-				}
 				want := map[int]bool{}
 				for _, n := range targeted {
 					want[n] = true
@@ -1145,28 +1139,49 @@ type seasonDeleteTarget struct {
 }
 
 // seasonsInUse splits the show's requested/available seasons into the ones being
-// deleted and the others, which a season delete must leave alone.
-func seasonsInUse(tmdbID int, target []int) (targeted, others []int, err error) {
+// deleted and the others, which a season delete must leave alone. It also returns
+// the show's Seerr requests (request ID → seasons).
+//
+// Seerr's per-season status only changes once episodes arrive, so a season that is
+// requested but still downloading shows as "unknown" there — the requests are what
+// reveal it.
+func seasonsInUse(tmdbID, seerrMediaID int, target []int) (targeted, others []int, requests map[int][]int, err error) {
 	_, seasons, err := fetchTVDetail(tmdbID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	requests, err = seerrRequestSeasons(seerrMediaID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	inUse := map[int]bool{}
+	for _, s := range seasons {
+		// 1 = unknown (never requested), 7 = deleted
+		if s.Status != 1 && s.Status != 7 {
+			inUse[s.SeasonNumber] = true
+		}
+	}
+	for _, rs := range requests {
+		for _, n := range rs {
+			inUse[n] = true
+		}
+	}
+
 	want := map[int]bool{}
 	for _, n := range target {
 		want[n] = true
 	}
-	for _, s := range seasons {
-		// 1 = unknown (never requested), 7 = deleted
-		if s.Status == 1 || s.Status == 7 {
-			continue
-		}
-		if want[s.SeasonNumber] {
-			targeted = append(targeted, s.SeasonNumber)
+	for n := range inUse {
+		if want[n] {
+			targeted = append(targeted, n)
 		} else {
-			others = append(others, s.SeasonNumber)
+			others = append(others, n)
 		}
 	}
-	return targeted, others, nil
+	sort.Ints(targeted)
+	sort.Ints(others)
+	return targeted, others, requests, nil
 }
 
 // executeSeasonDelete removes only the target seasons: unmonitors them in Sonarr,
