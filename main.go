@@ -298,7 +298,7 @@ func main() {
 |  |___/\___\___|_| |_| |_|  |
 |____________________________|
  
-  Version:  1.0.7
+  Version:  1.0.8
   Port:     %s
   Model:    %s
   Fallback: %s
