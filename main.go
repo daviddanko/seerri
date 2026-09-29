@@ -1797,7 +1797,15 @@ func extractMediaIntentOnce(ctx context.Context, modelName, prompt string) (Medi
 		log.Printf("Gemini finish reason: %s, safety ratings: %+v", c.FinishReason, c.SafetyRatings)
 	}
 
-	raw := fmt.Sprint(resp.Candidates[0].Content.Parts[0])
+	// Newer models can split one answer across several parts, e.g.
+	// `{"title":"Girls","mediaType":"tv","se` + `asons":[3]}` — join them all.
+	var sb strings.Builder
+	for _, part := range resp.Candidates[0].Content.Parts {
+		if t, ok := part.(genai.Text); ok {
+			sb.WriteString(string(t))
+		}
+	}
+	raw := sb.String()
 
 	// Strip markdown fencing for both logging and parsing.
 	clean := strings.TrimPrefix(raw, "```json\n")
