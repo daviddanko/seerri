@@ -1099,13 +1099,46 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 	// Normal delete flow — resolve via LLM.
 	// Detached from the client: Siri can drop the connection while Gemini is still
 	// working, and the delete should still finish.
-	intent, matched, _ := resolveMedia(context.WithoutCancel(r.Context()), w, reqBody.Prompt)
+	intent, matched, candidates := resolveMedia(context.WithoutCancel(r.Context()), w, reqBody.Prompt)
 	if matched == nil {
 		return
 	}
 
+	// Several titles fit ("Matchbox" is three films): only the ones in Seerr can be
+	// deleted, so pick that one, or ask for the year when more than one is.
+	if len(candidates) > 1 {
+		var inSeerr []SeerrSearchResult
+		for _, c := range candidates {
+			if c.MediaInfo != nil && c.MediaInfo.ID != 0 {
+				inSeerr = append(inSeerr, c)
+			}
+		}
+		switch {
+		case len(inSeerr) == 1:
+			matched = &inSeerr[0]
+			intent.Title = matched.displayTitle()
+			intent.MediaType = matched.MediaType
+			log.Printf("Matched the only one in Seerr: ID=%d Title=%q", matched.ID, intent.Title)
+		case len(inSeerr) > 1:
+			mixed := false
+			for _, c := range inSeerr {
+				mixed = mixed || c.MediaType != inSeerr[0].MediaType
+			}
+			var labels []string
+			for _, c := range inSeerr {
+				labels = append(labels, c.label(mixed))
+			}
+			msg := fmt.Sprintf("You have more than one %s: %s. Say the year to pick one.", intent.Title, strings.Join(labels, ", "))
+			log.Println(msg)
+			log.Println("────────────────────────────────────────")
+			respondWithJSON(w, http.StatusOK, DeleteResponse{Message: msg, Title: intent.Title, MediaType: intent.MediaType})
+			return
+		}
+	}
+
 	// The search result ID is the TMDB/TVDB ID; the media endpoint needs Seerr's own ID.
 	if matched.MediaInfo == nil || matched.MediaInfo.ID == 0 {
+		log.Printf("%s (ID=%d) has no active entry in Seerr — nothing to remove", intent.Title, matched.ID)
 		log.Println("────────────────────────────────────────")
 		respondWithJSON(w, http.StatusNotFound, DeleteResponse{
 			Message:   fmt.Sprintf("%s exists but has no active entry in Seerr — nothing to remove.", intent.Title),
