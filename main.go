@@ -581,6 +581,10 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 		r := &media[0]
 		debugf("No %s match; falling back to top result: ID=%d MediaType=%s Title=%q", intent.MediaType, r.ID, r.MediaType, r.displayTitle())
 		intent.MediaType = r.MediaType
+		// Only the type was wrong: an exact title is still a sure match.
+		if normalizeTitle(r.displayTitle()) == want {
+			return intent, r, nil
+		}
 		return intent, r, capCandidates(media)
 	}
 
