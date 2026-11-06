@@ -181,6 +181,12 @@ func normalizeTitle(s string) string {
 	return strings.TrimPrefix(strings.Join(strings.Fields(b.String()), " "), "the ")
 }
 
+// sameTitle compares normalized titles ignoring spaces too, so "Misadventures"
+// matches "MIS-ADVENTURES" and "Spiderman" matches "Spider-Man".
+func sameTitle(normalized, title string) bool {
+	return strings.ReplaceAll(normalized, " ", "") == strings.ReplaceAll(normalizeTitle(title), " ", "")
+}
+
 // label is what Siri reads out when asking which one: "Girls (2012)". withKind adds
 // "film"/"series" for lists that mix both: "Resident Evil (2022 series)".
 func (r *SeerrSearchResult) label(withKind bool) string {
@@ -544,7 +550,7 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 			break
 		}
 		r := searchResults[i]
-		if r.MediaType == intent.MediaType && normalizeTitle(r.displayTitle()) == want {
+		if r.MediaType == intent.MediaType && sameTitle(want, r.displayTitle()) {
 			exact = append(exact, r)
 		}
 	}
@@ -582,7 +588,7 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 		debugf("No %s match; falling back to top result: ID=%d MediaType=%s Title=%q", intent.MediaType, r.ID, r.MediaType, r.displayTitle())
 		intent.MediaType = r.MediaType
 		// Only the type was wrong: an exact title is still a sure match.
-		if normalizeTitle(r.displayTitle()) == want {
+		if sameTitle(want, r.displayTitle()) {
 			return intent, r, nil
 		}
 		return intent, r, capCandidates(media)
