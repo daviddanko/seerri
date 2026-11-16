@@ -1840,6 +1840,13 @@ Examples:
 - "Obsession from this year" → {"title":"Obsession","mediaType":"movie","year":%d}
 - "Digger with Tom Cruise" → {"title":"Digger","mediaType":"movie","actor":"Tom Cruise"}
 - "The office with Steve Carell" → {"title":"The Office","mediaType":"tv","actor":"Steve Carell"}
+- "Fargo show" → {"title":"Fargo","mediaType":"tv"}
+- "Fargo the tv show" → {"title":"Fargo","mediaType":"tv"}
+- "Fargo series" → {"title":"Fargo","mediaType":"tv"}
+- "Fargo movie" → {"title":"Fargo","mediaType":"movie"}
+- "The Truman Show" → {"title":"The Truman Show","mediaType":"movie"}
+
+"movie", "film", "show", "tv show" and "series" said around a title tell the type; drop them from the title. Keep them only when they are part of the real title (The Truman Show is a movie).
 
 JSON only. Clean title. No filler words.`, currentYear, currentYear)
 }
