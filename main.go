@@ -1899,8 +1899,16 @@ func verifyGeminiModel(apiKey, modelName string) {
 // is overloaded (503) or rate-limited (429), the second call goes to the fallback model,
 // which has separate capacity and its own free-tier quota. Without a fallback, a timeout
 // or 503 retries the primary once; a 429 is returned as-is since retrying can't succeed.
+//
+// With a fallback, the primary only gets primaryTimeoutWithFallback: when it answers it
+// takes ~1s, and when it hangs it hangs for the full timeout. Giving up early leaves
+// room for the fallback inside Siri's ~11s window, so the reply still reaches the user.
 func extractMediaIntent(ctx context.Context, prompt string) (MediaIntent, error) {
-	intent, err := extractMediaIntentOnce(ctx, cfg.LLMModel, prompt)
+	primaryTimeout := geminiTimeout
+	if cfg.LLMFallbackModel != "" {
+		primaryTimeout = primaryTimeoutWithFallback
+	}
+	intent, err := extractMediaIntentOnce(ctx, cfg.LLMModel, prompt, primaryTimeout)
 	if err == nil {
 		return intent, nil
 	}
@@ -1921,7 +1929,7 @@ func extractMediaIntent(ctx context.Context, prompt string) (MediaIntent, error)
 
 	if cfg.LLMFallbackModel != "" {
 		log.Printf("%s %s, falling back to %s", cfg.LLMModel, reason, cfg.LLMFallbackModel)
-		return extractMediaIntentOnce(ctx, cfg.LLMFallbackModel, prompt)
+		return extractMediaIntentOnce(ctx, cfg.LLMFallbackModel, prompt, geminiTimeout)
 	}
 	if isGeminiRateLimit(err) {
 		return intent, err
@@ -1932,15 +1940,20 @@ func extractMediaIntent(ctx context.Context, prompt string) (MediaIntent, error)
 	case <-ctx.Done():
 		return intent, ctx.Err()
 	}
-	return extractMediaIntentOnce(ctx, cfg.LLMModel, prompt)
+	return extractMediaIntentOnce(ctx, cfg.LLMModel, prompt, geminiTimeout)
 }
 
 func isGeminiRateLimit(err error) bool {
 	return strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "quota")
 }
 
-func extractMediaIntentOnce(ctx context.Context, modelName, prompt string) (MediaIntent, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+const (
+	geminiTimeout              = 15 * time.Second
+	primaryTimeoutWithFallback = 5 * time.Second
+)
+
+func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeout time.Duration) (MediaIntent, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	model := geminiClient.GenerativeModel(modelName)
