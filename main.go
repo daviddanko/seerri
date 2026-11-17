@@ -229,7 +229,6 @@ type RequestPayload struct {
 	MediaType string `json:"mediaType"`
 	MediaID   int    `json:"mediaId"`
 	ProfileID int    `json:"profileId"`
-	TvdbID    int    `json:"tvdbId,omitempty"`
 	Seasons   any    `json:"seasons,omitempty"`
 }
 
@@ -2173,8 +2172,6 @@ func requestMedia(intent MediaIntent, mediaID int) (int, error) {
 	}
 
 	if intent.MediaType == "tv" {
-		payload.TvdbID = mediaID
-
 		switch v := intent.Seasons.(type) {
 		case string:
 			if v == "all" {
