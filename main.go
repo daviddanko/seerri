@@ -571,6 +571,16 @@ func resolveMedia(ctx context.Context, w http.ResponseWriter, prompt string) (Me
 				sameType = append(sameType, c)
 			}
 		}
+		related := relatedResults(want, sameType)
+		if len(related) == 1 {
+			// Only one result shares a word with the title ("Dune" for "Dune: Part
+			// One", "Wild Horse Nine" for "Wild Horse 9"): no point asking.
+			log.Printf("Only related result: ID=%d Title=%q", related[0].ID, related[0].displayTitle())
+			return intent, &related[0], nil
+		}
+		if len(related) > 1 {
+			return intent, &related[0], capCandidates(related)
+		}
 		return intent, r, capCandidates(sameType)
 	}
 
@@ -688,6 +698,33 @@ func titleSimilarity(a, b string) float64 {
 		prev = cur
 	}
 	return 1 - float64(prev[len(rb)])/float64(longer)
+}
+
+// titleFillerWords are too common to show two titles are related.
+var titleFillerWords = map[string]bool{
+	"a": true, "an": true, "the": true, "of": true, "and": true, "in": true,
+	"on": true, "to": true, "for": true, "part": true, "one": true, "two": true,
+}
+
+// relatedResults keeps the results whose title shares a real word with want (a
+// normalized title), dropping unrelated hits like Ramayana for "Dune: Part One".
+func relatedResults(want string, results []SeerrSearchResult) []SeerrSearchResult {
+	words := map[string]bool{}
+	for _, w := range strings.Fields(want) {
+		if !titleFillerWords[w] {
+			words[w] = true
+		}
+	}
+	var related []SeerrSearchResult
+	for _, r := range results {
+		for _, w := range strings.Fields(normalizeTitle(r.displayTitle())) {
+			if words[w] {
+				related = append(related, r)
+				break
+			}
+		}
+	}
+	return related
 }
 
 // firstOfType returns the first search result of the given media type, or nil.
