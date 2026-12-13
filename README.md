@@ -187,7 +187,7 @@ curl "https://generativelanguage.googleapis.com/v1beta/models" \
 
 ### Request Shortcut
 
-Get it from this [link](https://www.icloud.com/shortcuts/3153fea1db134b4c9d04d068690eff7d) and replace the URLs with your Seerri address, or build it in the Shortcuts app with these actions:
+Get it from this [link](https://www.icloud.com/shortcuts/20e71b64925e4c52ad2a75149cc7b057) and replace the URLs with your Seerri address, or build it in the Shortcuts app with these actions:
 
 ```
 Ask for Text  "What would you like to download?"
@@ -213,14 +213,17 @@ Otherwise
 End If
 ```
 
+<p>
+  <img src="assets/shortcut_1.png" width="400" alt="Request Shortcut, part 1" />
+  <img src="assets/shortcut_2.png" width="400" alt="Request Shortcut, part 2" />
+</p>
+
 Tips:
 - Variables like **Provided Input**, **Selected Item** and a specific **Contents of URL** are inserted from the variable bar above the keyboard (or **Select Variable**), not typed.
 - When Seerri is sure about the match, the request goes through immediately and Siri just reads the result. When it's unsure, Siri reads the options — answer with the name ("the 1999 one") or say "cancel" to request nothing.
 - Siri gives up waiting after about 11 seconds and says "something went wrong", but Seerri still finishes the request — check `/logs` if unsure.
 
-A simpler version without the "asks when unsure" step (no `confirmIfUnsure`, just **Get Value for "message"** → **Speak**) is available on the following [link](https://www.icloud.com/shortcuts/499be50ac60e48f08252d33fb0908b0c):
-
-![iOS Shortcut](assets/shortcut.png)
+A simpler version without the "asks when unsure" step (no `confirmIfUnsure`, just **Get Value for "message"** → **Speak**) is available on the following [link](https://www.icloud.com/shortcuts/499be50ac60e48f08252d33fb0908b0c).
 
 ### Delete Shortcut
 
