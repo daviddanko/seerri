@@ -223,8 +223,6 @@ Tips:
 - When Seerri is sure about the match, the request goes through immediately and Siri just reads the result. When it's unsure, Siri reads the options — answer with the name ("the 1999 one") or say "cancel" to request nothing.
 - Siri gives up waiting after about 11 seconds and says "something went wrong", but Seerri still finishes the request — check `/logs` if unsure.
 
-A simpler version without the "asks when unsure" step (no `confirmIfUnsure`, just **Get Value for "message"** → **Speak**) is available on the following [link](https://www.icloud.com/shortcuts/499be50ac60e48f08252d33fb0908b0c).
-
 ### Delete Shortcut
 
 Use the simple version:
