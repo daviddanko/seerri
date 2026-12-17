@@ -21,8 +21,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
 
 // ---------------------------------------------------------------------------
@@ -50,29 +49,6 @@ func debugf(format string, args ...any) {
 }
 
 var geminiClient *genai.Client
-
-// apiKeyTransport adds the Gemini API key header to every request. Needed because
-// option.WithHTTPClient bypasses the credential injection that option.WithAPIKey
-// would otherwise perform.
-type apiKeyTransport struct {
-	key  string
-	base http.RoundTripper
-}
-
-func (t *apiKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Set("x-goog-api-key", t.key)
-	resp, err := t.base.RoundTrip(req)
-	// The SDK silently retries 503s with ~1s backoff, and every retry counts against the
-	// free-tier RPM quota — one prompt during a Gemini outage burned through 5 RPM and got
-	// a 429. Returning a plain transport error (not a googleapi.Error) stops the SDK from
-	// retrying, so extractMediaIntent decides how many attempts to make.
-	if err == nil && resp.StatusCode == http.StatusServiceUnavailable {
-		resp.Body.Close()
-		return nil, errGeminiUnavailable
-	}
-	return resp, err
-}
 
 var errGeminiUnavailable = errors.New("gemini returned 503 Service Unavailable")
 
@@ -313,19 +289,13 @@ func main() {
 	// for hours gets silently dropped by NAT/firewalls in between, causing the next
 	// request to hang until its context deadline. A fresh connection per call avoids that.
 	//
-	// Passing option.WithHTTPClient replaces the whole transport, so option.WithAPIKey no
-	// longer injects the credential header and every call 403s ("unregistered callers").
-	// apiKeyTransport re-adds the header ourselves.
-	geminiHTTPClient := &http.Client{Transport: &apiKeyTransport{
-		key:  cfg.LLMAPIKey,
-		base: &http.Transport{DisableKeepAlives: true},
-	}}
-	// WithAPIKey is still needed: NewClient strips WithHTTPClient when building its
-	// internal cache client (upstream issue #151), which would otherwise leave that
-	// client with no credentials and fall back to ADC.
-	geminiClient, err = genai.NewClient(context.Background(),
-		option.WithAPIKey(cfg.LLMAPIKey),
-		option.WithHTTPClient(geminiHTTPClient))
+	// The SDK makes one attempt per call unless RetryOptions is set. Keep it that way:
+	// retries count against the free-tier quota, so extractMediaIntent decides on them.
+	geminiClient, err = genai.NewClient(context.Background(), &genai.ClientConfig{
+		APIKey:     cfg.LLMAPIKey,
+		Backend:    genai.BackendGeminiAPI,
+		HTTPClient: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
+	})
 	if err != nil {
 		log.Fatalf("Failed to init Gemini client: %v", err)
 	}
@@ -1999,31 +1969,36 @@ func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeo
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	model := geminiClient.GenerativeModel(modelName)
-	model.SetTemperature(0)
-	model.SystemInstruction = &genai.Content{
-		Parts: []genai.Part{genai.Text(systemPrompt)},
-	}
-
-	resp, err := model.GenerateContent(ctx, genai.Text(prompt))
+	resp, err := geminiClient.Models.GenerateContent(ctx, modelName, genai.Text(prompt), &genai.GenerateContentConfig{
+		Temperature:       genai.Ptr[float32](0),
+		SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: systemPrompt}}},
+	})
 	if err != nil {
+		var apiErr genai.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == http.StatusServiceUnavailable {
+			return MediaIntent{}, errGeminiUnavailable
+		}
 		return MediaIntent{}, err
 	}
 
-	if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
+	if len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
 		return MediaIntent{}, fmt.Errorf("empty response from Gemini")
 	}
 
 	if c := resp.Candidates[0]; c.FinishReason != genai.FinishReasonStop {
-		log.Printf("Gemini finish reason: %s, safety ratings: %+v", c.FinishReason, c.SafetyRatings)
+		var ratings []string
+		for _, r := range c.SafetyRatings {
+			ratings = append(ratings, fmt.Sprintf("%s=%s", r.Category, r.Probability))
+		}
+		log.Printf("Gemini finish reason: %s, safety ratings: %v", c.FinishReason, ratings)
 	}
 
 	// Newer models can split one answer across several parts, e.g.
 	// `{"title":"Girls","mediaType":"tv","se` + `asons":[3]}` — join them all.
 	var sb strings.Builder
 	for _, part := range resp.Candidates[0].Content.Parts {
-		if t, ok := part.(genai.Text); ok {
-			sb.WriteString(string(t))
+		if !part.Thought {
+			sb.WriteString(part.Text)
 		}
 	}
 	raw := sb.String()
