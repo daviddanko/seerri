@@ -1910,43 +1910,28 @@ func verifyGeminiModel(apiKey, modelName string) {
 	}
 }
 
-// extractMediaIntent makes at most two Gemini calls. If the primary model times out,
-// is overloaded (503) or rate-limited (429), the second call goes to the fallback model,
-// which has separate capacity and its own free-tier quota. Without a fallback, a timeout
-// or 503 retries the primary once; a 429 is returned as-is since retrying can't succeed.
+// extractMediaIntent makes at most two Gemini calls.
 //
-// With a fallback, the primary only gets primaryTimeoutWithFallback: when it answers it
-// takes ~1s, and when it hangs it hangs for the full timeout. Giving up early leaves
-// room for the fallback inside Siri's ~11s window, so the reply still reaches the user.
+// With a fallback model, the second call goes there: right away if the primary times out,
+// is overloaded (503) or rate-limited (429), or after fallbackDelay if it just hasn't
+// answered yet. The primary keeps running and the first usable answer wins, so a slow
+// primary still gets through when the fallback is slower or down. The fallback has separate
+// capacity and its own free-tier quota, and starting it early leaves it room inside Siri's
+// ~11s window.
+//
+// Without a fallback, a timeout or 503 retries the primary once; a 429 is returned as-is
+// since retrying can't succeed.
 func extractMediaIntent(ctx context.Context, prompt string) (MediaIntent, error) {
-	primaryTimeout := geminiTimeout
 	if cfg.LLMFallbackModel != "" {
-		primaryTimeout = primaryTimeoutWithFallback
-	}
-	intent, err := extractMediaIntentOnce(ctx, cfg.LLMModel, prompt, primaryTimeout)
-	if err == nil {
-		return intent, nil
+		return extractMediaIntentWithFallback(ctx, prompt)
 	}
 
-	var reason string
-	switch {
-	case ctx.Err() != nil:
-		return intent, err
-	case errors.Is(err, context.DeadlineExceeded):
-		reason = "timed out"
-	case errors.Is(err, errGeminiUnavailable):
-		reason = "unavailable (503)"
-	case isGeminiRateLimit(err):
-		reason = "rate-limited (429)"
-	default:
+	intent, err := extractMediaIntentOnce(ctx, cfg.LLMModel, prompt, geminiTimeout)
+	if err == nil || ctx.Err() != nil {
 		return intent, err
 	}
-
-	if cfg.LLMFallbackModel != "" {
-		log.Printf("%s %s, falling back to %s", cfg.LLMModel, reason, cfg.LLMFallbackModel)
-		return extractMediaIntentOnce(ctx, cfg.LLMFallbackModel, prompt, geminiTimeout)
-	}
-	if isGeminiRateLimit(err) {
+	reason := geminiFailureReason(err)
+	if reason == "" || isGeminiRateLimit(err) {
 		return intent, err
 	}
 	log.Printf("%s %s, retrying once in 2s", cfg.LLMModel, reason)
@@ -1958,14 +1943,108 @@ func extractMediaIntent(ctx context.Context, prompt string) (MediaIntent, error)
 	return extractMediaIntentOnce(ctx, cfg.LLMModel, prompt, geminiTimeout)
 }
 
+func extractMediaIntentWithFallback(ctx context.Context, prompt string) (MediaIntent, error) {
+	// Returning cancels whichever call is still running.
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type result struct {
+		intent MediaIntent
+		err    error
+	}
+	// Buffered, so the losing call can finish after we've returned.
+	start := func(model string) <-chan result {
+		ch := make(chan result, 1)
+		go func() {
+			intent, err := extractMediaIntentOnce(callCtx, model, prompt, geminiTimeout)
+			ch <- result{intent, err}
+		}()
+		return ch
+	}
+
+	primary := start(cfg.LLMModel)
+	var fallback <-chan result // nil (never ready) until the fallback is started
+	var fallbackErr error
+	timer := time.NewTimer(fallbackDelay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return MediaIntent{}, ctx.Err()
+
+		case <-timer.C:
+			if fallback == nil {
+				log.Printf("%s is slow, also asking %s", cfg.LLMModel, cfg.LLMFallbackModel)
+				fallback = start(cfg.LLMFallbackModel)
+			}
+
+		case r := <-primary:
+			reason := ""
+			if r.err != nil {
+				reason = geminiFailureReason(r.err)
+			}
+			// An answer, or an error another model wouldn't fix.
+			if reason == "" {
+				return r.intent, r.err
+			}
+			if fallbackErr != nil {
+				return MediaIntent{}, fallbackErr
+			}
+			primary = nil
+			if fallback == nil {
+				log.Printf("%s %s, falling back to %s", cfg.LLMModel, reason, cfg.LLMFallbackModel)
+				fallback = start(cfg.LLMFallbackModel)
+			} else {
+				log.Printf("%s %s, waiting for %s", cfg.LLMModel, reason, cfg.LLMFallbackModel)
+			}
+
+		case r := <-fallback:
+			if r.err == nil || primary == nil {
+				return r.intent, r.err
+			}
+			log.Printf("%s failed (%v), still waiting for %s", cfg.LLMFallbackModel, r.err, cfg.LLMModel)
+			fallbackErr = r.err
+		}
+	}
+}
+
+// geminiFailureReason describes errors that another attempt or model may get past,
+// and returns "" for all others.
+func geminiFailureReason(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, errGeminiUnavailable):
+		return "unavailable (503)"
+	case isGeminiRateLimit(err):
+		return "rate-limited (429)"
+	}
+	return ""
+}
+
 func isGeminiRateLimit(err error) bool {
 	return strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "quota")
 }
 
 const (
-	geminiTimeout              = 15 * time.Second
-	primaryTimeoutWithFallback = 5 * time.Second
+	geminiTimeout = 15 * time.Second
+	fallbackDelay = 3 * time.Second // a healthy model answers in ~1s
 )
+
+// thinkingConfigFor picks the lowest thinking level for models that otherwise think at
+// "medium" or "high", which wastes Siri's ~11s window on a simple extraction. Levels differ
+// per model and an unsupported one may be rejected, so models are listed by name
+// (https://aistudio.google.com/docs/thinking); all others keep their default.
+func thinkingConfigFor(modelName string) *genai.ThinkingConfig {
+	switch modelName {
+	case "gemini-3.6-flash", "gemini-3-flash-preview":
+		return &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelMinimal}
+	case "gemini-3.8-flash":
+		return &genai.ThinkingConfig{ThinkingLevel: genai.ThinkingLevelLow}
+	}
+	return nil
+}
 
 func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeout time.Duration) (MediaIntent, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -1974,6 +2053,7 @@ func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeo
 	resp, err := geminiClient.Models.GenerateContent(ctx, modelName, genai.Text(prompt), &genai.GenerateContentConfig{
 		Temperature:       genai.Ptr[float32](0),
 		SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: systemPrompt}}},
+		ThinkingConfig:    thinkingConfigFor(modelName),
 	})
 	if err != nil {
 		var apiErr genai.APIError
@@ -2023,7 +2103,7 @@ func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeo
 	clean = strings.TrimSuffix(clean, "\n```")
 	clean = strings.TrimSuffix(clean, "```")
 	clean = strings.TrimSpace(clean)
-	log.Printf("Gemini output: %s", clean)
+	log.Printf("Gemini output (%s): %s", modelName, clean)
 
 	start := strings.Index(clean, "{")
 	end := strings.LastIndex(clean, "}")
