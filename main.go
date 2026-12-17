@@ -295,6 +295,8 @@ func main() {
 		APIKey:     cfg.LLMAPIKey,
 		Backend:    genai.BackendGeminiAPI,
 		HTTPClient: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
+		// The SDK defaults to v1; stay on the version verifyGeminiModel checks.
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
 	})
 	if err != nil {
 		log.Fatalf("Failed to init Gemini client: %v", err)
@@ -1991,6 +1993,9 @@ func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeo
 			ratings = append(ratings, fmt.Sprintf("%s=%s", r.Category, r.Probability))
 		}
 		log.Printf("Gemini finish reason: %s, safety ratings: %v", c.FinishReason, ratings)
+		if c.FinishReason == genai.FinishReasonSafety {
+			return MediaIntent{}, fmt.Errorf("answer blocked by Gemini's safety filter")
+		}
 	}
 
 	// Newer models can split one answer across several parts, e.g.
