@@ -1977,8 +1977,15 @@ func extractMediaIntentOnce(ctx context.Context, modelName, prompt string, timeo
 	})
 	if err != nil {
 		var apiErr genai.APIError
-		if errors.As(err, &apiErr) && apiErr.Code == http.StatusServiceUnavailable {
-			return MediaIntent{}, errGeminiUnavailable
+		if errors.As(err, &apiErr) {
+			switch apiErr.Code {
+			case http.StatusServiceUnavailable:
+				return MediaIntent{}, errGeminiUnavailable
+			case http.StatusGatewayTimeout:
+				// The SDK passes our timeout on to Google (X-Server-Timeout), so a slow call
+				// can end in Google's 504 before our own deadline fires. Same thing: a timeout.
+				return MediaIntent{}, fmt.Errorf("%w (Gemini 504: %s)", context.DeadlineExceeded, apiErr.Message)
+			}
 		}
 		return MediaIntent{}, err
 	}
