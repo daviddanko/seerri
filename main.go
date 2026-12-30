@@ -192,8 +192,15 @@ type MediaInfo struct {
 	ID                int            `json:"id"`
 	Status            int            `json:"status"`
 	Seasons           []SeasonStatus `json:"seasons,omitempty"`
-	ServiceID         int            `json:"serviceId"`         // Sonarr/Radarr server in Seerr's settings
-	ExternalServiceID int            `json:"externalServiceId"` // series/movie ID in Sonarr/Radarr
+	Requests          []MediaRequest `json:"requests,omitempty"` // only in the /tv/{id} response
+	ServiceID         int            `json:"serviceId"`          // Sonarr/Radarr server in Seerr's settings
+	ExternalServiceID int            `json:"externalServiceId"`  // series/movie ID in Sonarr/Radarr
+}
+
+type MediaRequest struct {
+	Status  int            `json:"status"` // 1 = pending, 2 = approved, 3 = declined, 4 = failed, 5 = completed
+	Is4k    bool           `json:"is4k"`
+	Seasons []SeasonStatus `json:"seasons"`
 }
 
 type SeasonStatus struct {
@@ -889,16 +896,15 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 	// status but should only hit Seerr once per request.
 	var (
 		tvDetailFetched bool
-		tvTotal         int
-		tvSeasons       []SeasonStatus
+		tvShow          tvDetail
 		tvDetailErr     error
 	)
-	getTVDetail := func() (int, []SeasonStatus, error) {
+	getTVDetail := func() (tvDetail, error) {
 		if !tvDetailFetched {
-			tvTotal, tvSeasons, tvDetailErr = fetchTVDetail(matched.ID)
+			tvShow, tvDetailErr = fetchTVDetail(matched.ID)
 			tvDetailFetched = true
 		}
-		return tvTotal, tvSeasons, tvDetailErr
+		return tvShow, tvDetailErr
 	}
 
 	// Override LLM for "last / latest / newest / current" TV season queries.
@@ -909,10 +915,10 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 			strings.Contains(promptLower, " current ") ||
 			strings.Contains(promptLower, " currently running ")) {
 
-		totalSeasons, _, err := getTVDetail()
-		if err == nil && totalSeasons > 0 {
-			intent.Seasons = []int{totalSeasons}
-			log.Printf("Override: last season → %d", totalSeasons)
+		show, err := getTVDetail()
+		if err == nil && show.TotalSeasons > 0 {
+			intent.Seasons = []int{show.TotalSeasons}
+			log.Printf("Override: last season → %d", show.TotalSeasons)
 		}
 	}
 
@@ -920,14 +926,8 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 	// requested/available and request that one (filling gaps before
 	// advancing past the highest known season).
 	if intent.MediaType == "tv" && strings.Contains(promptLower, " next ") {
-		total, detailSeasons, err := getTVDetail()
-
-		have := map[int]bool{}
-		for _, s := range detailSeasons {
-			if s.Status != 1 {
-				have[s.SeasonNumber] = true
-			}
-		}
+		show, err := getTVDetail()
+		total, have := show.TotalSeasons, show.seasonStatuses()
 
 		if err != nil || total <= 0 {
 			total = len(have) + 1
@@ -935,7 +935,7 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 
 		next := 0
 		for s := 1; s <= total; s++ {
-			if !have[s] {
+			if have[s] == 0 {
 				next = s
 				break
 			}
@@ -952,15 +952,30 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 	if matched.MediaInfo != nil {
 		status := matched.MediaInfo.Status
 		var alreadyMsg string
-		switch status {
-		case 5:
-			alreadyMsg = fmt.Sprintf("%s is already available.", intent.Title)
-		case 3:
-			alreadyMsg = fmt.Sprintf("%s has already been requested.", intent.Title)
-		case 2:
-			alreadyMsg = fmt.Sprintf("%s is pending approval.", intent.Title)
-		case 6:
+		switch {
+		case status == 6:
 			alreadyMsg = fmt.Sprintf("%s is blocklisted.", intent.Title)
+		case intent.MediaType == "tv" && status >= 2 && status <= 5:
+			// The show's own status says nothing about which seasons it covers, so
+			// compare season by season and request only what's missing.
+			show, err := getTVDetail()
+			if err != nil {
+				log.Printf("ERROR fetchTVDetail: %v", err)
+				log.Println("────────────────────────────────────────")
+				respondWithError(w, fmt.Sprintf("Couldn't check which seasons of %s you have, so nothing was requested.", intent.Title), http.StatusBadGateway)
+				return
+			}
+			var missing []int
+			missing, alreadyMsg = missingSeasons(intent, show)
+			if alreadyMsg == "" {
+				intent.Seasons = missing
+			}
+		case status == 5:
+			alreadyMsg = fmt.Sprintf("%s is already available.", intent.Title)
+		case status == 3:
+			alreadyMsg = fmt.Sprintf("%s has already been requested.", intent.Title)
+		case status == 2:
+			alreadyMsg = fmt.Sprintf("%s is pending approval.", intent.Title)
 		}
 		if alreadyMsg != "" {
 			log.Println(alreadyMsg)
@@ -969,41 +984,10 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 				Message:   alreadyMsg,
 				Title:     intent.Title,
 				MediaType: intent.MediaType,
+				Seasons:   intent.Seasons,
 				SeerrID:   matched.ID,
 			})
 			return
-		}
-
-		if status == 4 && intent.MediaType == "tv" {
-			if seasons, ok := toIntSlice(intent.Seasons); ok {
-				_, detailSeasons, _ := getTVDetail()
-				availableSeasons := map[int]bool{}
-				for _, s := range detailSeasons {
-					if s.Status != 1 {
-						availableSeasons[s.SeasonNumber] = true
-					}
-				}
-				var missing []int
-				for _, s := range seasons {
-					if !availableSeasons[s] {
-						missing = append(missing, s)
-					}
-				}
-				if len(missing) == 0 {
-					allAvailMsg := fmt.Sprintf("All requested seasons of %s are already available or processing.", intent.Title)
-					log.Println(allAvailMsg)
-					log.Println("────────────────────────────────────────")
-					respondWithJSON(w, http.StatusOK, RequestResponse{
-						Message:   allAvailMsg,
-						Title:     intent.Title,
-						MediaType: intent.MediaType,
-						Seasons:   seasons,
-						SeerrID:   matched.ID,
-					})
-					return
-				}
-				intent.Seasons = missing
-			}
 		}
 	}
 
@@ -1032,6 +1016,68 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 		ProfileID: profileID,
 		SeerrID:   matched.ID,
 	})
+}
+
+// missingSeasons returns the wanted seasons that are neither requested nor available
+// yet. When there are none, message says why.
+func missingSeasons(intent MediaIntent, show tvDetail) (missing []int, message string) {
+	all := intent.Seasons == "all"
+	exists := map[int]bool{}
+	var wanted []int
+	for _, s := range show.Seasons {
+		exists[s.SeasonNumber] = true
+		// Like Seerr, "all" leaves out specials and seasons without episodes.
+		if all && s.SeasonNumber > 0 && s.EpisodeCount > 0 {
+			wanted = append(wanted, s.SeasonNumber)
+		}
+	}
+	if !all {
+		var ok bool
+		if wanted, ok = toIntSlice(intent.Seasons); !ok {
+			wanted = []int{1} // same default as requestMedia
+		}
+	}
+
+	have := show.seasonStatuses()
+	var unknown []int
+	available, pending := true, true
+	for _, n := range wanted {
+		switch {
+		case have[n] != 0:
+			available = available && have[n] == 5
+			pending = pending && have[n] == 2
+		case len(exists) > 0 && !exists[n]:
+			unknown = append(unknown, n)
+		default:
+			missing = append(missing, n)
+		}
+	}
+	if len(missing) > 0 {
+		return missing, ""
+	}
+	if len(unknown) > 0 {
+		return nil, fmt.Sprintf("%s doesn't have %s yet.", intent.Title, formatSeasons(unknown))
+	}
+
+	subject, is, has := "", "are", "have"
+	switch {
+	case len(wanted) == 0:
+		return nil, fmt.Sprintf("%s has no seasons to request yet.", intent.Title)
+	case all:
+		subject = fmt.Sprintf("All seasons of %s", intent.Title)
+	default:
+		subject = fmt.Sprintf("%s %s", intent.Title, formatSeasons(wanted))
+		if len(wanted) == 1 {
+			is, has = "is", "has"
+		}
+	}
+	switch {
+	case available:
+		return nil, fmt.Sprintf("%s %s already available.", subject, is)
+	case pending:
+		return nil, fmt.Sprintf("%s %s pending approval.", subject, is)
+	}
+	return nil, fmt.Sprintf("%s %s already been requested.", subject, has)
 }
 
 // ---------------------------------------------------------------------------
@@ -1302,7 +1348,7 @@ type seasonDeleteTarget struct {
 // requested but still downloading shows as "unknown" there — the requests are what
 // reveal it.
 func seasonsInUse(tmdbID, seerrMediaID int, target []int) (targeted, others []int, requests map[int][]int, err error) {
-	_, seasons, err := fetchTVDetail(tmdbID)
+	show, err := fetchTVDetail(tmdbID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1312,11 +1358,8 @@ func seasonsInUse(tmdbID, seerrMediaID int, target []int) (targeted, others []in
 	}
 
 	inUse := map[int]bool{}
-	for _, s := range seasons {
-		// 1 = unknown (never requested), 7 = deleted
-		if s.Status != 1 && s.Status != 7 {
-			inUse[s.SeasonNumber] = true
-		}
+	for n := range show.seasonStatuses() {
+		inUse[n] = true
 	}
 	for _, rs := range requests {
 		for _, n := range rs {
@@ -2225,12 +2268,51 @@ func fetchPersonCredits(personID int) ([]SeerrSearchResult, error) {
 // Seerr – TV detail
 // ---------------------------------------------------------------------------
 
-// fetchTVDetail returns the show's total season count and its per-season
-// request/availability status. The search endpoint's mediaInfo does not
-// include per-season status — only /tv/{id} does — so callers that need to
-// know which seasons are already requested/available must use this instead
-// of a SeerrSearchResult's MediaInfo.
-func fetchTVDetail(tvID int) (totalSeasons int, seasons []SeasonStatus, err error) {
+// tvDetail is Seerr's /tv/{id} response. The search endpoint's mediaInfo has no
+// per-season information, so anything that depends on seasons needs this.
+type tvDetail struct {
+	TotalSeasons int `json:"numberOfSeasons"`
+	Seasons      []struct {
+		SeasonNumber int `json:"seasonNumber"`
+		EpisodeCount int `json:"episodeCount"`
+	} `json:"seasons"`
+	MediaInfo *MediaInfo `json:"mediaInfo,omitempty"`
+}
+
+// seasonStatuses maps each season that is requested or available to its status
+// (2 = pending, 3 = requested, 4 = partially available, 5 = available). Seasons
+// that can still be requested are absent.
+//
+// Seerr's per-season status only changes once episodes arrive; until then a
+// requested season only shows up in the requests. Which requests and statuses
+// count follows Seerr's own duplicate check.
+func (d tvDetail) seasonStatuses() map[int]int {
+	out := map[int]int{}
+	if d.MediaInfo == nil {
+		return out
+	}
+	for _, r := range d.MediaInfo.Requests {
+		if r.Is4k || r.Status == 3 || r.Status == 5 {
+			continue
+		}
+		status := 3
+		if r.Status == 1 {
+			status = 2
+		}
+		for _, s := range r.Seasons {
+			out[s.SeasonNumber] = max(out[s.SeasonNumber], status)
+		}
+	}
+	for _, s := range d.MediaInfo.Seasons {
+		// 1 = unknown, 7 = deleted
+		if s.Status != 1 && s.Status != 7 {
+			out[s.SeasonNumber] = max(out[s.SeasonNumber], s.Status)
+		}
+	}
+	return out
+}
+
+func fetchTVDetail(tvID int) (tvDetail, error) {
 	detailURL := fmt.Sprintf("%s/api/v1/tv/%d", cfg.SeerrURL, tvID)
 
 	req, _ := http.NewRequest(http.MethodGet, detailURL, nil)
@@ -2238,28 +2320,21 @@ func fetchTVDetail(tvID int) (totalSeasons int, seasons []SeasonStatus, err erro
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return tvDetail{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, nil, fmt.Errorf("Seerr TV detail returned status %d", resp.StatusCode)
+		return tvDetail{}, fmt.Errorf("Seerr TV detail returned status %d", resp.StatusCode)
 	}
 
-	var detail struct {
-		NumberOfSeasons int        `json:"numberOfSeasons"`
-		MediaInfo       *MediaInfo `json:"mediaInfo,omitempty"`
-	}
+	var detail tvDetail
 	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
-		return 0, nil, fmt.Errorf("failed to decode TV detail: %w", err)
+		return tvDetail{}, fmt.Errorf("failed to decode TV detail: %w", err)
 	}
 
-	if detail.MediaInfo != nil {
-		seasons = detail.MediaInfo.Seasons
-	}
-
-	debugf("Fetched TV detail: id=%d totalSeasons=%d seasons=%v", tvID, detail.NumberOfSeasons, seasons)
-	return detail.NumberOfSeasons, seasons, nil
+	debugf("Fetched TV detail: id=%d totalSeasons=%d requested/available=%v", tvID, detail.TotalSeasons, detail.seasonStatuses())
+	return detail, nil
 }
 
 // ---------------------------------------------------------------------------
