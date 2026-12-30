@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1002,7 +1003,7 @@ func processRequest(w http.ResponseWriter, prompt string, intent MediaIntent, ma
 	successMsg := fmt.Sprintf("%s requested successfully.", intent.Title)
 	if intent.MediaType == "tv" && intent.Seasons != nil {
 		if seasons, ok := toIntSlice(intent.Seasons); ok {
-			successMsg = fmt.Sprintf("%s %s requested successfully.", intent.Title, formatSeasons(seasons))
+			successMsg = fmt.Sprintf("Requested %s of %s.", formatSeasons(seasons), intent.Title)
 		}
 	}
 
@@ -1423,7 +1424,7 @@ func executeSeasonDelete(w http.ResponseWriter, t seasonDeleteTarget) {
 		return
 	}
 
-	message := fmt.Sprintf("%s %s deleted successfully.", t.Title, seasonsLabel)
+	message := fmt.Sprintf("Deleted %s of %s.", seasonsLabel, t.Title)
 	log.Println(message)
 	log.Println("────────────────────────────────────────")
 	respondWithJSON(w, http.StatusOK, DeleteResponse{
@@ -2519,15 +2520,32 @@ func getEnvInt(key string, fallback int) int {
 	return fallback
 }
 
+// formatSeasons is worded for Siri, which pauses at commas: "season 2",
+// "seasons 2 and 3", "seasons 1 to 5", "seasons 1, 3 and 5".
 func formatSeasons(seasons []int) string {
-	if len(seasons) == 1 {
-		return fmt.Sprintf("season %d", seasons[0])
+	sorted := slices.Compact(slices.Sorted(slices.Values(seasons)))
+	if len(sorted) == 1 {
+		return fmt.Sprintf("season %d", sorted[0])
 	}
-	parts := make([]string, len(seasons))
-	for i, s := range seasons {
-		parts[i] = strconv.Itoa(s)
+	var parts []string
+	for i := 0; i < len(sorted); {
+		end := i
+		for end+1 < len(sorted) && sorted[end+1] == sorted[end]+1 {
+			end++
+		}
+		if end-i >= 2 {
+			parts = append(parts, fmt.Sprintf("%d to %d", sorted[i], sorted[end]))
+			i = end + 1
+		} else {
+			parts = append(parts, strconv.Itoa(sorted[i]))
+			i++
+		}
 	}
-	return fmt.Sprintf("seasons %s", strings.Join(parts, ", "))
+	if len(parts) == 1 {
+		return "seasons " + parts[0]
+	}
+	last := len(parts) - 1
+	return fmt.Sprintf("seasons %s and %s", strings.Join(parts[:last], ", "), parts[last])
 }
 
 func toIntSlice(v any) ([]int, bool) {
